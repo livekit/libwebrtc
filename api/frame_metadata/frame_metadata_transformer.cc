@@ -570,6 +570,17 @@ void FrameMetadataTransformer::TransformReceive(
       active_ssrc_ = ssrc;
     }
     if (!metadata.has_value()) {
+      // This frame has no trailer, so an entry at its RTP timestamp belongs to
+      // an earlier frame and must not be returned for this one. The order
+      // entry goes too, so that the timestamp can be added again later without
+      // a duplicate that would evict it early.
+      if (receive_map_.erase(rtp_timestamp) > 0) {
+        auto order_it = std::find(receive_order_.begin(),
+                                  receive_order_.end(), rtp_timestamp);
+        if (order_it != receive_order_.end()) {
+          receive_order_.erase(order_it);
+        }
+      }
       return;
     }
     metadata->ssrc = ssrc;

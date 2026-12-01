@@ -125,7 +125,8 @@ RTC_EXPORT bool IsAv1MimeType(std::string_view mime_type);
 // that a decoded frame can be matched to it with Lookup(). The cache holds
 // the latest kMaxReceiveEntries frames and is flushed when the SSRC changes,
 // since a new stream's RTP timestamps are unrelated to the old one's. Frames
-// without a trailer pass through unchanged.
+// without a trailer pass through unchanged, and any entry cached at their RTP
+// timestamp is removed, since it belongs to an earlier frame.
 //
 // With E2EE, the trailer has to stay outside the encrypted payload, so chain
 // this with FrameCryptorTransformer in this order: send = cryptor then

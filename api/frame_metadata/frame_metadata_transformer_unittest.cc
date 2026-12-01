@@ -698,6 +698,38 @@ TEST_F(FrameMetadataReceiveTest, SsrcChangeWithoutATrailerFlushesTheOldStream) {
   EXPECT_FALSE(transformer_->Lookup(kRtpTimestamp).has_value());
 }
 
+// A frame without a trailer at a cached timestamp must not get the earlier
+// frame's metadata.
+TEST_F(FrameMetadataReceiveTest, FrameWithoutATrailerClearsItsTimestamp) {
+  ReceiveFrame(kSsrc, kRtpTimestamp);
+  ASSERT_TRUE(transformer_->Lookup(kRtpTimestamp).has_value());
+
+  transformer_->Transform(
+      MakeFrame({.ssrc = kSsrc, .rtp_timestamp = kRtpTimestamp}));
+
+  ASSERT_EQ(callback_->frame_count(), 2u);
+  EXPECT_EQ(callback_->last_data(), kPayload);
+  EXPECT_FALSE(transformer_->Lookup(kRtpTimestamp).has_value());
+}
+
+// Clearing an entry also removes it from the eviction order, so the same
+// timestamp added again is evicted in its new place, not early.
+TEST_F(FrameMetadataReceiveTest, ClearedTimestampDoesNotBreakEviction) {
+  const uint32_t max = FrameMetadataTransformer::kMaxReceiveEntries;
+  ReceiveFrame(kSsrc, 1000);
+  transformer_->Transform(MakeFrame({.ssrc = kSsrc, .rtp_timestamp = 1000}));
+  ReceiveFrame(kSsrc, 2000);
+  ReceiveFrame(kSsrc, 1000);
+  for (uint32_t i = 0; i < max - 2; ++i) {
+    ReceiveFrame(kSsrc, 3000 + i);
+  }
+
+  // At capacity. The next entry evicts the oldest, 2000, not the re-added 1000.
+  ReceiveFrame(kSsrc, 3000 + max);
+  EXPECT_FALSE(transformer_->Lookup(2000).has_value());
+  EXPECT_TRUE(transformer_->Lookup(1000).has_value());
+}
+
 TEST_F(FrameMetadataReceiveTest, DisabledDoesNotStrip) {
   transformer_->SetEnabled(false);
   const Bytes framed =
