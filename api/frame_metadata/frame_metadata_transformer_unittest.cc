@@ -470,22 +470,38 @@ TEST_F(FrameMetadataSendTest, EvictsTheOldestEntries) {
   EXPECT_NE(callback_->last_data(), kPayload);
 }
 
-TEST_F(FrameMetadataSendTest, StoringTheSameCaptureTimeReplacesTheValues) {
+// Two frames captured in the same millisecond share a key. The encoder sends
+// the first and drops the second, so the sent frame must get the first values.
+TEST_F(FrameMetadataSendTest, StoringTheSameCaptureTimeKeepsTheFirstValues) {
   transformer_->StoreFrameMetadata(kCaptureTimeMs,
                                    MakeMetadata(kTimestampUs, 1));
   transformer_->StoreFrameMetadata(kCaptureTimeMs,
-                                   MakeMetadata(kTimestampUs, 2));
+                                   MakeMetadata(kTimestampUs + 500, 2));
 
   transformer_->Transform(MakeFrame());
 
   Bytes stripped;
-  EXPECT_EQ(ExtractTrailer(callback_->last_data(), stripped, /*is_av1=*/false)
-                ->frame_id,
-            2u);
+  const std::optional<FrameMetadata> metadata =
+      ExtractTrailer(callback_->last_data(), stripped, /*is_av1=*/false);
+  ASSERT_TRUE(metadata.has_value());
+  EXPECT_EQ(metadata->frame_id, 1u);
+  EXPECT_EQ(metadata->user_timestamp_us, kTimestampUs);
 }
 
 TEST_F(FrameMetadataSendTest, NoStoredValuesMeansNoTrailer) {
   transformer_->Transform(MakeFrame());
+  ASSERT_EQ(callback_->frame_count(), 1u);
+  EXPECT_EQ(callback_->last_data(), kPayload);
+}
+
+// VideoStreamEncoder clamps a capture time that's ahead of its clock, so the
+// encoded frame no longer matches the key its values were stored under.
+TEST_F(FrameMetadataSendTest, ClampedCaptureTimeMeansNoTrailer) {
+  transformer_->StoreFrameMetadata(kCaptureTimeMs, MakeMetadata());
+
+  transformer_->Transform(
+      MakeFrame({.capture_time = Timestamp::Millis(kCaptureTimeMs - 3)}));
+
   ASSERT_EQ(callback_->frame_count(), 1u);
   EXPECT_EQ(callback_->last_data(), kPayload);
 }

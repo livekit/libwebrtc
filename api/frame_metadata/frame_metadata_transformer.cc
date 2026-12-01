@@ -468,9 +468,9 @@ void FrameMetadataTransformer::StoreFrameMetadata(int64_t capture_time_ms,
                                                   FrameMetadata metadata) {
   RTC_DCHECK(direction_ == Direction::kSend);
   MutexLock lock(&mutex_);
-  auto it = send_map_.find(capture_time_ms);
-  if (it != send_map_.end()) {
-    it->second = std::move(metadata);
+  if (send_map_.find(capture_time_ms) != send_map_.end()) {
+    // The encoder sends the first frame captured in a millisecond and drops
+    // later ones (VideoStreamEncoder::OnFrame), so keep the first values.
     return;
   }
   while (send_map_.size() >= kMaxSendEntries) {

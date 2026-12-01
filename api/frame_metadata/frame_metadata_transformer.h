@@ -159,6 +159,12 @@ class RTC_EXPORT FrameMetadataTransformer : public FrameTransformerInterface {
   // each simulcast layer reads them, and the oldest are dropped past
   // kMaxSendEntries. WebRTC clamps a timestamp that's ahead of its clock, so
   // such a frame misses its entry and gets no trailer.
+  //
+  // If a capture time is stored more than once, the first values are kept,
+  // because the encoder sends the first frame captured in a millisecond and
+  // drops later ones. The exception is a send stream created or recreated
+  // between two such frames: its new encoder accepts the later frame, which
+  // then gets the earlier frame's values.
   void StoreFrameMetadata(int64_t capture_time_ms, FrameMetadata metadata);
 
   // Receive side: metadata for the frame with this RTP timestamp, if it is
