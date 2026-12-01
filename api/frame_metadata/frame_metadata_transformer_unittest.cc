@@ -627,7 +627,7 @@ TEST_F(FrameMetadataReceiveTest, RepeatedTimestampDoesNotBreakEviction) {
   EXPECT_TRUE(transformer_->Lookup(1001).has_value());
 }
 
-TEST_F(FrameMetadataReceiveTest, SsrcChangeFlushesOtherLayers) {
+TEST_F(FrameMetadataReceiveTest, SsrcChangeFlushesTheOldStream) {
   ReceiveFrame(kSsrc, 1000);
   ReceiveFrame(kSsrc, 2000);
   ReceiveFrame(kOtherSsrc, 3000);
@@ -635,6 +635,20 @@ TEST_F(FrameMetadataReceiveTest, SsrcChangeFlushesOtherLayers) {
   EXPECT_FALSE(transformer_->Lookup(1000).has_value());
   EXPECT_FALSE(transformer_->Lookup(2000).has_value());
   EXPECT_TRUE(transformer_->Lookup(3000).has_value());
+}
+
+// A new stream without trailers must not find the old stream's entries, even
+// at the same RTP timestamp.
+TEST_F(FrameMetadataReceiveTest, SsrcChangeWithoutATrailerFlushesTheOldStream) {
+  ReceiveFrame(kSsrc, kRtpTimestamp);
+  ASSERT_TRUE(transformer_->Lookup(kRtpTimestamp).has_value());
+
+  transformer_->Transform(
+      MakeFrame({.ssrc = kOtherSsrc, .rtp_timestamp = kRtpTimestamp}));
+
+  ASSERT_EQ(callback_->frame_count(), 2u);
+  EXPECT_EQ(callback_->last_data(), kPayload);
+  EXPECT_FALSE(transformer_->Lookup(kRtpTimestamp).has_value());
 }
 
 TEST_F(FrameMetadataReceiveTest, DisabledDoesNotStrip) {

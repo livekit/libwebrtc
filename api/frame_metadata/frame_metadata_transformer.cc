@@ -525,34 +525,27 @@ void FrameMetadataTransformer::TransformSend(
 
 void FrameMetadataTransformer::TransformReceive(
     TransformableFrameInterface& frame) {
+  const uint32_t ssrc = frame.GetSsrc();
+  const uint32_t rtp_timestamp = frame.GetTimestamp();
   std::vector<uint8_t> stripped_data;
   std::optional<FrameMetadata> metadata = frame_metadata::ExtractTrailer(
       frame.GetData(), stripped_data,
       frame_metadata::IsAv1MimeType(frame.GetMimeType()));
-  if (!metadata.has_value()) {
-    return;
-  }
-
-  const uint32_t ssrc = frame.GetSsrc();
-  const uint32_t rtp_timestamp = frame.GetTimestamp();
-  metadata->ssrc = ssrc;
   {
     MutexLock lock(&mutex_);
-    // A different SSRC means a simulcast layer switch. The old layer's entries
-    // are stale and their RTP timestamps could collide with the new layer's.
-    if (active_ssrc_ != 0 && active_ssrc_ != ssrc) {
-      for (auto order_it = receive_order_.begin();
-           order_it != receive_order_.end();) {
-        auto map_it = receive_map_.find(*order_it);
-        if (map_it != receive_map_.end() && map_it->second.ssrc != ssrc) {
-          receive_map_.erase(map_it);
-          order_it = receive_order_.erase(order_it);
-        } else {
-          ++order_it;
-        }
-      }
+    // A new SSRC is a new stream, whose RTP timestamps are unrelated to the
+    // old one's. Entries are only added under the active SSRC, so they all
+    // belong to the old stream. Check every frame, with or without a trailer,
+    // so that frames of a stream without trailers can't match them.
+    if (ssrc != active_ssrc_) {
+      receive_map_.clear();
+      receive_order_.clear();
+      active_ssrc_ = ssrc;
     }
-    active_ssrc_ = ssrc;
+    if (!metadata.has_value()) {
+      return;
+    }
+    metadata->ssrc = ssrc;
 
     auto it = receive_map_.find(rtp_timestamp);
     if (it != receive_map_.end()) {
