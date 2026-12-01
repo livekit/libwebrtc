@@ -413,6 +413,53 @@ TEST_F(FrameMetadataSendTest, WritesStoredValues) {
   EXPECT_EQ(stripped, kPayload);
 }
 
+static_assert(frame_metadata::kMaxUserDataSize == kMaxUserDataAlone);
+
+// User data that can't fit is dropped when it's stored, not held until the
+// frame is sent. The other fields still go out.
+TEST_F(FrameMetadataSendTest, OversizedUserDataIsDroppedWhenStored) {
+  transformer_->StoreFrameMetadata(
+      kCaptureTimeMs,
+      MakeMetadata(kTimestampUs, kFrameId,
+                   Bytes(kMaxUserDataWithFixedFields + 1, 0x42)));
+  EXPECT_EQ(transformer_->RetainedUserDataBytesForTesting(), 0u);
+
+  transformer_->Transform(MakeFrame());
+
+  Bytes stripped;
+  const std::optional<FrameMetadata> metadata =
+      ExtractTrailer(callback_->last_data(), stripped, /*is_av1=*/false);
+  ASSERT_TRUE(metadata.has_value());
+  EXPECT_EQ(metadata->user_timestamp_us, kTimestampUs);
+  EXPECT_EQ(metadata->frame_id, kFrameId);
+  EXPECT_TRUE(metadata->user_data.empty());
+}
+
+TEST_F(FrameMetadataSendTest, UserDataAtTheBudgetIsKept) {
+  const Bytes user_data(kMaxUserDataWithFixedFields, 0x42);
+  transformer_->StoreFrameMetadata(
+      kCaptureTimeMs, MakeMetadata(kTimestampUs, kFrameId, user_data));
+  EXPECT_GE(transformer_->RetainedUserDataBytesForTesting(),
+            kMaxUserDataWithFixedFields);
+
+  transformer_->Transform(MakeFrame());
+
+  Bytes stripped;
+  const std::optional<FrameMetadata> metadata =
+      ExtractTrailer(callback_->last_data(), stripped, /*is_av1=*/false);
+  ASSERT_TRUE(metadata.has_value());
+  EXPECT_EQ(metadata->user_data, user_data);
+}
+
+TEST_F(FrameMetadataSendTest, OversizedUserDataDoesNotAccumulate) {
+  for (size_t i = 0; i < FrameMetadataTransformer::kMaxSendEntries; ++i) {
+    transformer_->StoreFrameMetadata(
+        kCaptureTimeMs + static_cast<int64_t>(i),
+        MakeMetadata(kTimestampUs, kFrameId, Bytes(64 * 1024, 0x42)));
+  }
+  EXPECT_EQ(transformer_->RetainedUserDataBytesForTesting(), 0u);
+}
+
 TEST_F(FrameMetadataSendTest, GeneratesNothingItself) {
   // Only the stored field goes out, even though the frame has a capture time.
   transformer_->StoreFrameMetadata(kCaptureTimeMs,

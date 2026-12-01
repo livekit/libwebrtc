@@ -70,6 +70,10 @@ inline constexpr size_t kTlvHeaderSize = 2;
 inline constexpr size_t kTimestampTlvSize = kTlvHeaderSize + 8;
 inline constexpr size_t kFrameIdTlvSize = kTlvHeaderSize + 4;
 
+// The most user data any trailer can hold: the budget with no other field set.
+inline constexpr size_t kMaxUserDataSize =
+    kMaxTrailerSize - kEnvelopeSize - kTlvHeaderSize;
+
 // AV1 metadata OBU type used to carry the trailer (same as rust-sdks).
 inline constexpr uint64_t kAv1MetadataType = 31;
 
@@ -165,12 +169,18 @@ class RTC_EXPORT FrameMetadataTransformer : public FrameTransformerInterface {
   // drops later ones. The exception is a send stream created or recreated
   // between two such frames: its new encoder accepts the later frame, which
   // then gets the earlier frame's values.
+  //
+  // User data that can't fit in a trailer alongside the other fields is
+  // dropped here, as BuildTrailer() would drop it, so the cache never holds it.
   void StoreFrameMetadata(int64_t capture_time_ms, FrameMetadata metadata);
 
   // Receive side: metadata for the frame with this RTP timestamp, if it is
   // still cached. Does not remove the entry, so a frame rendered more than
   // once still finds its metadata.
   std::optional<FrameMetadata> Lookup(uint32_t rtp_timestamp) const;
+
+  // The capacity of the user data held in the send cache, in bytes.
+  size_t RetainedUserDataBytesForTesting() const;
 
  private:
   void TransformSend(TransformableFrameInterface& frame);

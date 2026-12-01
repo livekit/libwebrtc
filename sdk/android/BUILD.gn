@@ -1345,6 +1345,7 @@ if (current_os == "linux" || is_android) {
       "../../api/video:video_rtp_headers",
       "../../common_video",
       "../../rtc_base:checks",
+      "../../rtc_base:logging",
       "../../rtc_base:refcount",
       "../../rtc_base:timeutils",
     ]

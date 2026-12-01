@@ -273,15 +273,20 @@ std::optional<FrameMetadata> ExtractAv1Trailer(std::span<const uint8_t> data,
   return std::nullopt;
 }
 
+// The most user data that fits in a trailer alongside the fields that are set.
+size_t UserDataBudget(uint64_t user_timestamp_us, uint32_t frame_id) {
+  const size_t fixed_size = (user_timestamp_us != 0 ? kTimestampTlvSize : 0) +
+                            (frame_id != 0 ? kFrameIdTlvSize : 0) +
+                            kEnvelopeSize;
+  return kMaxTrailerSize - fixed_size - kTlvHeaderSize;
+}
+
 }  // namespace
 
 std::vector<uint8_t> BuildTrailer(uint64_t user_timestamp_us,
                                   uint32_t frame_id,
                                   std::span<const uint8_t> user_data) {
-  const size_t fixed_size = (user_timestamp_us != 0 ? kTimestampTlvSize : 0) +
-                            (frame_id != 0 ? kFrameIdTlvSize : 0) +
-                            kEnvelopeSize;
-  const size_t user_data_budget = kMaxTrailerSize - fixed_size - kTlvHeaderSize;
+  const size_t user_data_budget = UserDataBudget(user_timestamp_us, frame_id);
   if (user_data.size() > user_data_budget) {
     RTC_LOG(LS_WARNING) << "Dropping frame metadata user data: "
                         << user_data.size() << " bytes exceeds the budget of "
@@ -467,6 +472,19 @@ bool FrameMetadataTransformer::enabled() const {
 void FrameMetadataTransformer::StoreFrameMetadata(int64_t capture_time_ms,
                                                   FrameMetadata metadata) {
   RTC_DCHECK(direction_ == Direction::kSend);
+  // BuildTrailer() would drop user data that doesn't fit, so drop it now
+  // rather than hold it for up to kMaxSendEntries frames. Assigning a new
+  // vector releases the old one's storage.
+  const size_t budget = frame_metadata::UserDataBudget(
+      metadata.user_timestamp_us, metadata.frame_id);
+  if (metadata.user_data.size() > budget) {
+    RTC_LOG(LS_WARNING) << "Dropping frame metadata user data: "
+                        << metadata.user_data.size()
+                        << " bytes exceeds the budget of " << budget
+                        << " bytes.";
+    metadata.user_data = std::vector<uint8_t>();
+  }
+
   MutexLock lock(&mutex_);
   if (send_map_.find(capture_time_ms) != send_map_.end()) {
     // The encoder sends the first frame captured in a millisecond and drops
@@ -489,6 +507,15 @@ std::optional<FrameMetadata> FrameMetadataTransformer::Lookup(
     return std::nullopt;
   }
   return it->second;
+}
+
+size_t FrameMetadataTransformer::RetainedUserDataBytesForTesting() const {
+  MutexLock lock(&mutex_);
+  size_t bytes = 0;
+  for (const auto& [capture_time_ms, metadata] : send_map_) {
+    bytes += metadata.user_data.capacity();
+  }
+  return bytes;
 }
 
 void FrameMetadataTransformer::TransformSend(

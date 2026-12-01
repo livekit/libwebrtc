@@ -22,6 +22,7 @@
 #include "api/video/video_frame_buffer.h"
 #include "api/video/video_rotation.h"
 #include "rtc_base/checks.h"
+#include "rtc_base/logging.h"
 #include "rtc_base/time_utils.h"
 #include "sdk/android/generated_video_jni/FrameMetadata_jni.h"
 #include "sdk/android/generated_video_jni/VideoFrame_jni.h"
@@ -339,9 +340,18 @@ FrameMetadata JavaToNativeFrameMetadata(
   ScopedJavaLocalRef<jbyteArray> j_user_data =
       Java_FrameMetadata_getUserData(jni, j_frame_metadata);
   if (!IsNull(jni, j_user_data)) {
-    const std::vector<int8_t> user_data =
-        JavaToNativeByteArray(jni, j_user_data);
-    metadata.user_data.assign(user_data.begin(), user_data.end());
+    // User data this large never fits in a trailer, so don't copy it.
+    const size_t size =
+        static_cast<size_t>(jni->GetArrayLength(j_user_data.obj()));
+    if (size <= frame_metadata::kMaxUserDataSize) {
+      const std::vector<int8_t> user_data =
+          JavaToNativeByteArray(jni, j_user_data);
+      metadata.user_data.assign(user_data.begin(), user_data.end());
+    } else {
+      RTC_LOG(LS_WARNING) << "Dropping frame metadata user data: " << size
+                          << " bytes exceeds the maximum of "
+                          << frame_metadata::kMaxUserDataSize << " bytes.";
+    }
   }
   return metadata;
 }
