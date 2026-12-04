@@ -22,6 +22,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @class RTC_OBJC_TYPE(RTCAudioProcessingConfig);
+@class RTC_OBJC_TYPE(RTCNeuralResidualEchoModel);
 @protocol RTC_OBJC_TYPE (RTCAudioCustomProcessingDelegate);
 
 RTC_OBJC_EXPORT
@@ -30,10 +31,28 @@ RTC_OBJC_EXPORT
 - (instancetype)initWithConfig: (nullable RTC_OBJC_TYPE(RTCAudioProcessingConfig) *)config
  capturePostProcessingDelegate: (nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)capturePostProcessingDelegate
    renderPreProcessingDelegate: (nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)renderPreProcessingDelegate
-   NS_SWIFT_NAME(init(config:capturePostProcessingDelegate:renderPreProcessingDelegate:)) NS_DESIGNATED_INITIALIZER;
+   NS_SWIFT_NAME(init(config:capturePostProcessingDelegate:renderPreProcessingDelegate:));
+
+/**
+ * Same as above, and also runs `neuralResidualEchoModel` in the software echo
+ * canceller. Pass nil to run without it. If an estimator can't be created from
+ * the model, the module is created without it and
+ * `hasNeuralResidualEchoEstimator` is NO.
+ */
+- (instancetype)initWithConfig: (nullable RTC_OBJC_TYPE(RTCAudioProcessingConfig) *)config
+ capturePostProcessingDelegate: (nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)capturePostProcessingDelegate
+   renderPreProcessingDelegate: (nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)renderPreProcessingDelegate
+       neuralResidualEchoModel: (nullable RTC_OBJC_TYPE(RTCNeuralResidualEchoModel) *)neuralResidualEchoModel
+   NS_SWIFT_NAME(init(config:capturePostProcessingDelegate:renderPreProcessingDelegate:neuralResidualEchoModel:)) NS_DESIGNATED_INITIALIZER;
 
 @property(nonatomic, strong) RTC_OBJC_TYPE(RTCAudioProcessingConfig) * config;
 @property(nonatomic, assign, getter=isMuted) BOOL muted;
+
+/**
+ * Whether a neural residual echo estimator was attached when this module was
+ * created. It only runs while software echo cancellation is enabled.
+ */
+@property(nonatomic, readonly) BOOL hasNeuralResidualEchoEstimator;
 
 // Dynamically update delegates at runtime
 
