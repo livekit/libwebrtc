@@ -50,6 +50,34 @@ if (rtc_enable_protobuf) {
       deps += [ "//third_party/tflite:tflite_standalone" ]
     }
   }
+
+  # Loads a residual echo model from memory and creates estimators for it,
+  # registering only the TFLite operators such models use.
+  rtc_library("neural_residual_echo_model") {
+    visibility = [ "*" ]
+    allow_poison = [ "default_neural_residual_echo_estimator" ]
+    sources = [
+      "neural_residual_echo_model.cc",
+      "neural_residual_echo_model.h",
+    ]
+    deps = [
+      "../../../../api:make_ref_counted",
+      "../../../../api:ref_count",
+      "../../../../api:scoped_refptr",
+      "../../../../api/audio:aec3_config",
+      "../../../../api/audio:neural_residual_echo_estimator_api",
+      "../../../../api/audio:neural_residual_echo_estimator_creator",
+      "../../../../rtc_base:logging",
+      "../../../../rtc_base/system:rtc_export",
+      "//third_party/abseil-cpp/absl/base:no_destructor",
+      "//third_party/abseil-cpp/absl/base:nullability",
+    ]
+    if (build_with_chromium) {
+      deps += [ "//third_party/tflite" ]
+    } else {
+      deps += [ "//third_party/tflite:tflite_standalone" ]
+    }
+  }
 }
 
 if (rtc_include_tests) {
@@ -90,12 +118,19 @@ if (rtc_include_tests) {
       sources = [
         "neural_feature_extractor_unittest.cc",
         "neural_residual_echo_estimator_impl_unittest.cc",
+        "neural_residual_echo_model_unittest.cc",
       ]
       deps = [
         ":neural_residual_echo_estimator_impl",
         ":neural_residual_echo_estimator_proto",
+        ":neural_residual_echo_model",
         "..:aec3_block",
         "..:aec3_common",
+        "../../../../api:scoped_refptr",
+        "../../../../api/audio:audio_processing",
+        "../../../../api/audio:builtin_audio_processing_builder",
+        "../../../../api/audio:neural_residual_echo_estimator_api",
+        "../../../../api/environment:environment_factory",
         "../../../../rtc_base:checks",
         "../../../../rtc_base:random",
         "../../../../test:fileutils",

@@ -18,6 +18,9 @@
 
 #define WEBRTC_APM_DEBUG_DUMP 0
 
+#include <memory>
+
+#include "api/audio/neural_residual_echo_estimator.h"
 #include "rtc_base/ref_counted_object.h"
 #include "sdk/android/native_api/jni/scoped_java_ref.h"
 #include "sdk/android/src/jni/pc/external_audio_processor.h"
@@ -45,7 +48,11 @@ class ExternalAudioProcessingJni
 
 class ExternalAudioProcessingFactory : public webrtc::RefCountInterface {
  public:
-  ExternalAudioProcessingFactory();
+  // `neural_residual_echo_estimator` may be null. When set, the echo canceller
+  // uses it to estimate the echo left after linear cancellation.
+  explicit ExternalAudioProcessingFactory(
+      std::unique_ptr<NeuralResidualEchoEstimator>
+          neural_residual_echo_estimator = nullptr);
   virtual ~ExternalAudioProcessingFactory() = default;
 
   ExternalAudioProcessor* capture_post_processor() {
@@ -58,10 +65,15 @@ class ExternalAudioProcessingFactory : public webrtc::RefCountInterface {
 
   webrtc::scoped_refptr<webrtc::AudioProcessing> apm() { return apm_; }
 
+  bool has_neural_residual_echo_estimator() const {
+    return has_neural_residual_echo_estimator_;
+  }
+
  private:
   webrtc::scoped_refptr<webrtc::AudioProcessing> apm_;
   ExternalAudioProcessor* capture_post_processor_;
   ExternalAudioProcessor* render_pre_processor_;
+  bool has_neural_residual_echo_estimator_ = false;
 };
 
 }  // namespace jni

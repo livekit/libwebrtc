@@ -1244,6 +1244,7 @@ if (is_ios || is_mac) {
         ":mediasource_objc",
         ":native_api",
         ":native_video",
+        ":neural_residual_echo_model_objc_headers",
         ":objc_audio_device_module",
         ":videoframebuffer_objc",
         ":videorendereradapter_objc",
@@ -1274,6 +1275,7 @@ if (is_ios || is_mac) {
         "../api/audio:audio_processing",
         "../api/audio:audio_processing_options_resolver",
         "../api/audio:builtin_audio_processing_builder",
+        "../api/audio:neural_residual_echo_estimator_api",
         "../api/audio_codecs:audio_codecs_api",
         "../api/audio_codecs:builtin_audio_decoder_factory",
         "../api/audio_codecs:builtin_audio_encoder_factory",
@@ -1316,6 +1318,47 @@ if (is_ios || is_mac) {
           ":native_api_audio_device_module",
           "../api/transport:network_control",
         ]
+      }
+    }
+
+    # RTCNeuralResidualEchoModel headers, shared by
+    # peerconnectionfactory_base_objc and the implementation below.
+    rtc_source_set("neural_residual_echo_model_objc_headers") {
+      visibility = [ "*" ]
+      sources = [
+        "objc/components/audio/RTCNeuralResidualEchoModel+Private.h",
+        "objc/components/audio/RTCNeuralResidualEchoModel.h",
+      ]
+      public_configs = [ ":common_config_objc" ]
+      deps = [
+        ":base_objc",
+        "../api/audio:neural_residual_echo_estimator_api",
+      ]
+    }
+
+    # Implements RTCNeuralResidualEchoModel. Kept apart from
+    # peerconnectionfactory_base_objc so that only the framework targets link
+    # the estimator and TFLite when rtc_use_neural_residual_echo_estimator is
+    # set. Without it the class is built as a stub that reports it is
+    # unsupported.
+    rtc_library("neural_residual_echo_model_objc") {
+      visibility = [ "*" ]
+      sources = [ "objc/components/audio/RTCNeuralResidualEchoModel.mm" ]
+      configs += [
+        "..:common_objc",
+        ":used_from_extension",
+      ]
+      public_configs = [ ":common_config_objc" ]
+      deps = [
+        ":base_objc",
+        ":neural_residual_echo_model_objc_headers",
+        "../api:scoped_refptr",
+        "../api/audio:neural_residual_echo_estimator_api",
+      ]
+      if (rtc_use_neural_residual_echo_estimator) {
+        allow_poison = [ "default_neural_residual_echo_estimator" ]
+        defines = [ "WEBRTC_USE_NEURAL_RESIDUAL_ECHO_ESTIMATOR" ]
+        deps += [ "../modules/audio_processing/aec3/neural_residual_echo_estimator:neural_residual_echo_model" ]
       }
     }
 
@@ -1590,6 +1633,7 @@ if (is_ios || is_mac) {
           "objc/components/audio/RTCDefaultAudioProcessingModule.h",
           "objc/components/audio/RTCAudioCustomProcessingDelegate.h",
           "objc/components/audio/RTCAudioProcessingConfig.h",
+          "objc/components/audio/RTCNeuralResidualEchoModel.h",
         ]
 
         if (rtc_use_h265) {
@@ -1630,6 +1674,7 @@ if (is_ios || is_mac) {
           ":default_codec_factory_objc",
           ":native_api",
           ":native_video",
+          ":neural_residual_echo_model_objc",
           ":peerconnectionfactory_base_objc",
           ":videocapture_objc",
           ":videocodec_objc",
@@ -1779,6 +1824,7 @@ if (is_ios || is_mac) {
           "objc/components/audio/RTCDefaultAudioProcessingModule.h",
           "objc/components/audio/RTCAudioCustomProcessingDelegate.h",
           "objc/components/audio/RTCAudioProcessingConfig.h",
+          "objc/components/audio/RTCNeuralResidualEchoModel.h",
         ]
         if (rtc_use_h265) {
           sources += [
@@ -1801,6 +1847,7 @@ if (is_ios || is_mac) {
           ":metal_objc",
           ":native_api",
           ":native_video",
+          ":neural_residual_echo_model_objc",
           ":peerconnectionfactory_base_objc",
           ":videocapture_objc",
           ":desktopcapture_objc",

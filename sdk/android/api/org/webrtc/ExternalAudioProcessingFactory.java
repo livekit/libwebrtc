@@ -49,9 +49,24 @@ public class ExternalAudioProcessingFactory implements AudioProcessingFactory {
   private long apmPtr;
   private long capturePostProcessingPtr;
   private long renderPreProcessingPtr;
+  @Nullable private final NeuralResidualEchoModel neuralResidualEchoModel;
 
   public ExternalAudioProcessingFactory() {
-    apmPtr = nativeGetDefaultApm();
+    this(null);
+  }
+
+  /**
+   * Creates the factory with an echo canceller that runs {@code neuralResidualEchoModel} to
+   * estimate the echo left after linear cancellation. Pass null to run without it.
+   *
+   * <p>All instances in a process share one audio processing module, created by the first
+   * instance (or the first one after {@link #destroy()}). A model passed to a later instance is not
+   * used. Check {@link #hasNeuralResidualEchoEstimator()}.
+   */
+  public ExternalAudioProcessingFactory(
+      @Nullable NeuralResidualEchoModel neuralResidualEchoModel) {
+    this.neuralResidualEchoModel = neuralResidualEchoModel;
+    apmPtr = nativeGetDefaultApm(createNeuralResidualEchoEstimator());
     capturePostProcessingPtr = 0;
     renderPreProcessingPtr = 0;
   }
@@ -59,9 +74,22 @@ public class ExternalAudioProcessingFactory implements AudioProcessingFactory {
   @Override
   public long createNative(long webrtcEnvRef) {
     if(apmPtr == 0) {
-      apmPtr = nativeGetDefaultApm();
+      apmPtr = nativeGetDefaultApm(createNeuralResidualEchoEstimator());
     }
     return apmPtr;
+  }
+
+  /**
+   * Whether the shared audio processing module runs a neural residual echo estimator. It only
+   * takes effect while software echo cancellation runs.
+   */
+  public boolean hasNeuralResidualEchoEstimator() {
+    checkExternalAudioProcessorExists();
+    return nativeHasNeuralResidualEchoEstimator();
+  }
+
+  private long createNeuralResidualEchoEstimator() {
+    return neuralResidualEchoModel == null ? 0 : neuralResidualEchoModel.createNativeEstimator();
   }
 
   /**
@@ -135,7 +163,8 @@ public class ExternalAudioProcessingFactory implements AudioProcessingFactory {
     }
   }
 
-  private static native long nativeGetDefaultApm();
+  private static native long nativeGetDefaultApm(long neuralResidualEchoEstimator);
+  private static native boolean nativeHasNeuralResidualEchoEstimator();
   private static native long nativeSetCapturePostProcessing(AudioProcessing processing);
   private static native long nativeSetRenderPreProcessing(AudioProcessing processing);
   private static native void nativeSetBypassFlagForCapturePost(boolean bypass);
