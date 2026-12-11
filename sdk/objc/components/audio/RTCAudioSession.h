@@ -223,6 +223,11 @@ RTC_OBJC_EXPORT
 
 /** Number of times setActive:YES has succeeded without a balanced call to
  *  setActive:NO.
+ *
+ *  After an interruption end, a media services reset or lost, and the app
+ *  becoming active while interrupted, RTCAudioSession activates the audio
+ *  session again when the count is above 0. At 0 or below it leaves the
+ *  activation to the app and does not deactivate the session.
  */
 @property(nonatomic, readonly) int activationCount;
 
