@@ -270,8 +270,8 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   // Test only. Steps of a device transition where a test can inject a failure
   // that an observer hook cannot cause.
   enum class FaultPoint {
-    // The engine start fails, as if -[AVAudioEngine startAndReturnError:]
-    // failed on every attempt.
+    // Fails the start step before -[AVAudioEngine startAndReturnError:] is
+    // attempted, rolling back with the returned error.
     kStartEngine,
   };
   // Test only. `injector` runs on the ADM thread at each fault point. A

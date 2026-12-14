@@ -516,7 +516,7 @@ TEST(AudioEngineStateTest, StartWhileInterruptedIsNotGated) {
 // ReconfigureEngine shuts the engine down by clearing the enabled and running
 // flags, then restores the previous state. In recording always prepared mode
 // the persistent flag keeps input enabled, so the graph is not rebuilt.
-// Characterization of today's behavior, see the plan's PR 7.
+// Characterization of current behavior.
 TEST(AudioEngineStateTest, ReconfigureInPersistentModeDoesNotRebuildTheGraph) {
   EngineState current = PlayingAndRecording();
   current.input_enabled_persistent_mode = true;

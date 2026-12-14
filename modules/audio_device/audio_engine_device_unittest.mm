@@ -263,6 +263,7 @@ TEST_F(AudioEngineDeviceTest, FailedRestartAtInterruptionEnd) {
 // released. Characterizes the behavior this commit is written against: nothing
 // is committed, the module still reports playout with no running engine, and
 // repeating the committed request does nothing.
+// TODO(#347): Update these expectations when recreate recovery lands.
 struct RecreateFailure {
   const char* name;
   const char* hook;  // nullptr: the engine start fails
