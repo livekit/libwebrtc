@@ -111,10 +111,18 @@ extern NSString* const kAudioEngineInputMixerNodeKey;
 
 class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver {
  public:
+  // Forward the enum types and their unscoped enumerators so class-qualified
+  // spellings like AudioEngineDevice::RestartEngine keep compiling.
   using RenderMode = audio_engine::RenderMode;
+  static constexpr RenderMode Device = audio_engine::Device;
+  static constexpr RenderMode Manual = audio_engine::Manual;
+
   using MuteMode = audio_engine::MuteMode;
+  static constexpr MuteMode VoiceProcessing = audio_engine::VoiceProcessing;
+  static constexpr MuteMode RestartEngine = audio_engine::RestartEngine;
+  static constexpr MuteMode InputMixer = audio_engine::InputMixer;
+
   using AudioDuckingLevel = audio_engine::AudioDuckingLevel;
-  // Callers name these enumerators through the class.
   static constexpr AudioDuckingLevel AudioDuckingLevelDefault = audio_engine::AudioDuckingLevelDefault;
   static constexpr AudioDuckingLevel AudioDuckingLevelMin = audio_engine::AudioDuckingLevelMin;
   static constexpr AudioDuckingLevel AudioDuckingLevelMid = audio_engine::AudioDuckingLevelMid;
