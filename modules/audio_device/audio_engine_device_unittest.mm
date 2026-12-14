@@ -17,6 +17,7 @@
 #import <AVFAudio/AVFAudio.h>
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
