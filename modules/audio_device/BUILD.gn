@@ -374,7 +374,7 @@ rtc_library("audio_device_impl") {
           "audio_engine_device.h",
           "audio_engine_device.mm",
         ]
-        deps += [ ":audio_engine_state" ]
+        public_deps = [ ":audio_engine_state" ]
       }
       if (is_ios) {
         deps += [
@@ -514,7 +514,6 @@ if (rtc_include_tests && !build_with_chromium) {
       sources += [ "audio_engine_device_unittest.mm" ]
       deps += [
         "../../api:make_ref_counted",
-        "../../api/environment:environment_factory",
         "../../test:run_loop",
       ]
       frameworks = [ "AVFAudio.framework" ]
