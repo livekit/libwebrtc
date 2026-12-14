@@ -128,5 +128,51 @@ TEST(OpenSSLStreamAdapterTest,
             expected);
 }
 
+// PQC is on by default, i.e. without the field trial being configured at all.
+TEST(OpenSSLStreamAdapterTest,
+     GetDefaultEphemeralKeyExchangeCipherGroupsDefaultsToPqc) {
+  std::vector<uint16_t> expected = {
+#ifdef SSL_GROUP_X25519_MLKEM768
+      SSL_GROUP_X25519_MLKEM768,
+#endif
+#ifdef SSL_GROUP_X25519
+      SSL_GROUP_X25519,
+#endif
+#ifdef SSL_GROUP_SECP256R1
+      SSL_GROUP_SECP256R1,
+#endif
+#ifdef SSL_GROUP_SECP384R1
+      SSL_GROUP_SECP384R1,
+#endif
+  };
+  FieldTrials field_trials = CreateTestFieldTrials();
+  // Make the trial unconfigured even if --force_fieldtrials sets it.
+  field_trials.Set("WebRTC-EnableDtlsPqc", "");
+  EXPECT_EQ(SSLStreamAdapter::GetDefaultEphemeralKeyExchangeCipherGroups(
+                &field_trials),
+            expected);
+}
+
+// The field trial acts as a kill switch that restores the classical groups.
+TEST(OpenSSLStreamAdapterTest,
+     GetDefaultEphemeralKeyExchangeCipherGroupsWithPqcDisabled) {
+  std::vector<uint16_t> expected = {
+#ifdef SSL_GROUP_X25519
+      SSL_GROUP_X25519,
+#endif
+#ifdef SSL_GROUP_SECP256R1
+      SSL_GROUP_SECP256R1,
+#endif
+#ifdef SSL_GROUP_SECP384R1
+      SSL_GROUP_SECP384R1,
+#endif
+  };
+  FieldTrials field_trials =
+      CreateTestFieldTrials("WebRTC-EnableDtlsPqc/Disabled/");
+  EXPECT_EQ(SSLStreamAdapter::GetDefaultEphemeralKeyExchangeCipherGroups(
+                &field_trials),
+            expected);
+}
+
 }  // namespace
 }  // namespace webrtc

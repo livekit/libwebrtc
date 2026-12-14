@@ -24,6 +24,7 @@
 namespace webrtc {
 namespace {
 
+using ::testing::Contains;
 using ::testing::ElementsAre;
 
 TEST(EphemeralKeyExchangeCipherGroupsTest, GetSupported) {
@@ -135,6 +136,67 @@ TEST(EphemeralKeyExchangeCipherGroupsTest, Update) {
       CreateTestFieldTrials("WebRTC-EnableDtlsPqc/Enabled/");
   groups.Update(&field_trials, &disable);
   EXPECT_EQ(groups.GetEnabled(), expected);
+}
+
+// Update() adds PQC by default, i.e. without the field trial being configured.
+TEST(EphemeralKeyExchangeCipherGroupsTest, UpdateDefaultsToPqc) {
+  std::vector<uint16_t> expected = {
+#ifdef SSL_GROUP_X25519_MLKEM768
+      SSL_GROUP_X25519_MLKEM768,
+#endif
+#ifdef SSL_GROUP_X25519
+      SSL_GROUP_X25519,
+#endif
+#ifdef SSL_GROUP_SECP256R1
+      SSL_GROUP_SECP256R1,
+#endif
+#ifdef SSL_GROUP_SECP384R1
+      SSL_GROUP_SECP384R1,
+#endif
+  };
+
+  webrtc::CryptoOptions::EphemeralKeyExchangeCipherGroups groups;
+  FieldTrials field_trials = CreateTestFieldTrials();
+  // Make the trial unconfigured even if --force_fieldtrials sets it.
+  field_trials.Set("WebRTC-EnableDtlsPqc", "");
+  groups.Update(&field_trials);
+  EXPECT_EQ(groups.GetEnabled(), expected);
+}
+
+// The field trial acts as a kill switch that restores the classical groups.
+TEST(EphemeralKeyExchangeCipherGroupsTest, UpdateWithPqcDisabled) {
+  std::vector<uint16_t> expected = {
+#ifdef SSL_GROUP_X25519
+      SSL_GROUP_X25519,
+#endif
+#ifdef SSL_GROUP_SECP256R1
+      SSL_GROUP_SECP256R1,
+#endif
+#ifdef SSL_GROUP_SECP384R1
+      SSL_GROUP_SECP384R1,
+#endif
+  };
+
+  webrtc::CryptoOptions::EphemeralKeyExchangeCipherGroups groups;
+  FieldTrials field_trials =
+      CreateTestFieldTrials("WebRTC-EnableDtlsPqc/Disabled/");
+  groups.Update(&field_trials);
+  EXPECT_EQ(groups.GetEnabled(), expected);
+}
+
+// An application that explicitly asks for PQC keeps it even when the kill
+// switch is engaged, since Update() only prepends the defaults.
+TEST(EphemeralKeyExchangeCipherGroupsTest, UpdateKeepsExplicitPqcWhenDisabled) {
+  webrtc::CryptoOptions::EphemeralKeyExchangeCipherGroups groups;
+  groups.AddFirst(webrtc::CryptoOptions::EphemeralKeyExchangeCipherGroups::
+                      kX25519_MLKEM768);
+
+  FieldTrials field_trials =
+      CreateTestFieldTrials("WebRTC-EnableDtlsPqc/Disabled/");
+  groups.Update(&field_trials);
+  EXPECT_THAT(groups.GetEnabled(),
+              Contains(webrtc::CryptoOptions::EphemeralKeyExchangeCipherGroups::
+                           kX25519_MLKEM768));
 }
 
 TEST(EphemeralKeyExchangeCipherGroupsTest, CopyCryptoOptions) {

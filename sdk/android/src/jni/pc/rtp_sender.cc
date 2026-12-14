@@ -15,6 +15,7 @@
 #include <string>
 
 #include "api/crypto/frame_encryptor_interface.h"
+#include "api/frame_transformer_interface.h"
 #include "api/media_stream_interface.h"
 #include "api/rtp_parameters.h"
 #include "api/rtp_sender_interface.h"
@@ -35,7 +36,8 @@ ScopedJavaLocalRef<jobject> NativeToJavaRtpSender(
   if (!sender)
     return nullptr;
   // Sender is now owned by the Java object, and will be freed from
-  // RtpSender.dispose(), called by PeerConnection.dispose() or getSenders().
+  // RtpSender.dispose(), called by PeerConnection.dispose(), or right away by
+  // PeerConnection when it already has an object for this sender.
   return Java_RtpSender_Constructor(env, jlongFromPointer(sender.release()));
 }
 
@@ -117,6 +119,16 @@ static void JNI_RtpSender_SetFrameEncryptor(JNIEnv* jni,
       ->SetFrameEncryptor(scoped_refptr<FrameEncryptorInterface>(
           reinterpret_cast<FrameEncryptorInterface*>(
               j_frame_encryptor_pointer)));
+}
+
+static void JNI_RtpSender_SetFrameTransformer(
+    JNIEnv* jni,
+    jlong j_rtp_sender_pointer,
+    jlong j_frame_transformer_pointer) {
+  reinterpret_cast<RtpSenderInterface*>(j_rtp_sender_pointer)
+      ->SetFrameTransformer(scoped_refptr<FrameTransformerInterface>(
+          reinterpret_cast<FrameTransformerInterface*>(
+              j_frame_transformer_pointer)));
 }
 
 static jni_zero::ScopedJavaLocalRef<jstring> JNI_RtpSender_GetMediaType(

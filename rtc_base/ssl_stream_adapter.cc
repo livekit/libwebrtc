@@ -152,7 +152,16 @@ SSLStreamAdapter::GetDefaultEphemeralKeyExchangeCipherGroups(
     const FieldTrialsView* field_trials) {
   // It would be nice if BoringSSL had a function like this!
   // from boringssl/src/ssl/extensions.cc kDefaultGroups.
-  if (field_trials && field_trials->IsEnabled("WebRTC-EnableDtlsPqc")) {
+  //
+  // Post-quantum DTLS (X25519MLKEM768) is enabled by default. The
+  // `WebRTC-EnableDtlsPqc` field trial is kept as a kill switch: configuring
+  // it as `Disabled` restores the classical-only group list.
+  //
+  // Note that a null `field_trials` keeps the classical list. That is the
+  // path taken by the EphemeralKeyExchangeCipherGroups default constructor;
+  // the PQC default is applied by Update(), which every PeerConnection calls
+  // with the real field trials (PeerConnection::InitializeNetworkThread).
+  if (field_trials && !field_trials->IsDisabled("WebRTC-EnableDtlsPqc")) {
     return {
 #ifdef SSL_GROUP_X25519_MLKEM768
         SSL_GROUP_X25519_MLKEM768,

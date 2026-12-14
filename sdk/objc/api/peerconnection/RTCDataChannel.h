@@ -118,7 +118,29 @@ RTC_OBJC_EXPORT
  */
 @property(nonatomic, readonly) uint64_t bufferedAmount;
 
-/** The delegate for this data channel. */
+/**
+ * The delegate for this data channel.
+ *
+ * The channel registers with the native data channel when the first non-nil
+ * delegate is set. Until then, the native channel queues received messages
+ * (up to 16 MiB, after which it closes the channel), and registration
+ * delivers them. Each message is delivered to the delegate that is current
+ * when its signaling-thread callback runs. Registration happens once:
+ * setting the delegate to nil after the first non-nil assignment drops
+ * messages, as it always did. State changes before registration are not
+ * replayed: read `readyState` after setting the delegate.
+ *
+ * Queued messages are posted to the signaling thread asynchronously, so they
+ * may still be in flight when the setter returns. The delegate is weak: keep
+ * it alive to receive them.
+ *
+ * Registration bypasses the proxy. It prepares the observer adapter with a
+ * blocking call to the signaling thread, then registers with a blocking call
+ * to the network thread. Each step runs directly when the caller is already
+ * on that thread. Do not make the first non-nil assignment on the network
+ * thread. While making it, do not hold a lock, or wait synchronously on a
+ * queue, that a signaling-thread task or a delegate callback needs.
+ */
 @property(nonatomic, weak) id<RTC_OBJC_TYPE(RTCDataChannelDelegate)> delegate;
 
 - (instancetype)init NS_UNAVAILABLE;

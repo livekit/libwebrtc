@@ -98,7 +98,28 @@ class DataChannelDelegateAdapter : public DataChannelObserver {
 - (void)dealloc {
   // Handles unregistering the observer properly. We need to do this because
   // there may still be other references to the underlying data channel.
-  _nativeDataChannel->UnregisterObserver();
+  if (_isObserverRegistered) {
+    _nativeDataChannel->UnregisterObserver();
+  }
+}
+
+- (void)setDelegate:(id<RTC_OBJC_TYPE(RTCDataChannelDelegate)>)delegate {
+  // Until an observer is registered the native channel queues received
+  // messages, and registering delivers them, so register only once there is
+  // a delegate to receive them. Storing the delegate and deciding to register
+  // happen together, so registration starts with the first non-nil delegate.
+  BOOL shouldRegister = NO;
+  @synchronized(self) {
+    _delegate = delegate;
+    shouldRegister = delegate != nil && !_isObserverRegistered;
+    if (shouldRegister) {
+      _isObserverRegistered = YES;
+    }
+  }
+  // Outside the lock: registration blocks on the signaling and network threads.
+  if (shouldRegister) {
+    _nativeDataChannel->RegisterObserver(_observer.get());
+  }
 }
 
 - (NSString *)label {
@@ -186,7 +207,6 @@ class DataChannelDelegateAdapter : public DataChannelObserver {
     _factory = factory;
     _nativeDataChannel = nativeDataChannel;
     _observer.reset(new webrtc::DataChannelDelegateAdapter(self));
-    _nativeDataChannel->RegisterObserver(_observer.get());
   }
   return self;
 }

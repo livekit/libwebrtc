@@ -20,6 +20,10 @@ public class RtpSender {
 
   @Nullable private MediaStreamTrack cachedTrack;
   private boolean ownsTrack = true;
+  // Counts the changes of cachedTrack. PeerConnection reads it before it asks the native layer
+  // for its senders, and adoptTrackOf() takes the track of such a listing only if the count is
+  // still the same. A listing that is older than the last change is not applied over it.
+  private int trackVersion;
   private final @Nullable DtmfSender dtmfSender;
 
   @CalledByNative
@@ -55,17 +59,86 @@ public class RtpSender {
     if (!nativeSetTrack(nativeRtpSender, (track == null) ? 0 : track.getNativeMediaStreamTrack())) {
       return false;
     }
-    if (cachedTrack != null && ownsTrack) {
-      cachedTrack.dispose();
+    MediaStreamTrack replaced;
+    synchronized (this) {
+      replaced = ownsTrack ? cachedTrack : null;
+      cachedTrack = track;
+      ownsTrack = takeOwnership;
+      trackVersion++;
     }
-    cachedTrack = track;
-    ownsTrack = takeOwnership;
+    if (replaced != null) {
+      replaced.dispose();
+    }
     return true;
   }
 
   @Nullable
-  public MediaStreamTrack track() {
+  public synchronized MediaStreamTrack track() {
     return cachedTrack;
+  }
+
+  /** Returns the number of changes of the track this sender caches. */
+  synchronized int trackVersion() {
+    return trackVersion;
+  }
+
+  /**
+   * Makes track() return the track the native sender has now, as {@code other} has it.
+   * {@code other} is a newer RtpSender of the same native sender, which the caller disposes
+   * afterwards. The object track() returns is kept if it is still that track. The native track
+   * changes without setTrack() on this object when it is set through another RtpSender of the
+   * same native sender, or by PeerConnection.addTrack() or removeTrack().
+   *
+   * <p>{@code versionBefore} is trackVersion() from before {@code other} was read from the
+   * native layer. If the cached track has changed since, {@code other} may be older than that
+   * change, and its track is not taken.
+   *
+   * <p>PeerConnection calls this from whichever thread reads its senders or transceivers, so
+   * the cached track is only read and written under the lock of this sender. Nothing is
+   * disposed here, because disposing calls into native code, which must not happen while a
+   * lock is held.
+   *
+   * @return the track object this sender held and owned until now, which the caller has to
+   *     dispose, or null if there is none.
+   */
+  @Nullable
+  synchronized MediaStreamTrack adoptTrackOf(RtpSender other, int versionBefore) {
+    checkRtpSenderExists();
+    if (trackVersion != versionBefore || isSameNativeTrack(cachedTrack, other.cachedTrack)) {
+      return null;
+    }
+    MediaStreamTrack replaced = ownsTrack ? cachedTrack : null;
+    cachedTrack = other.cachedTrack;
+    ownsTrack = true;
+    trackVersion++;
+    // The track is no longer other's to dispose.
+    other.cachedTrack = null;
+    return replaced;
+  }
+
+  /**
+   * Makes track() return null. PeerConnection.removeTrack() calls this once the native sender
+   * has no track any more. Nothing is disposed here, for the same reason as in adoptTrackOf().
+   *
+   * @return the track object this sender held and owned until now, which the caller has to
+   *     dispose, or null if there is none.
+   */
+  @Nullable
+  synchronized MediaStreamTrack clearTrack() {
+    MediaStreamTrack replaced = ownsTrack ? cachedTrack : null;
+    cachedTrack = null;
+    trackVersion++;
+    return replaced;
+  }
+
+  private static boolean isSameNativeTrack(
+      @Nullable MediaStreamTrack kept, @Nullable MediaStreamTrack current) {
+    if (kept == null || current == null) {
+      return kept == current;
+    }
+    // An application that kept ownership of the track it set may have disposed it.
+    return !kept.isDisposed()
+        && kept.getNativeMediaStreamTrack() == current.getNativeMediaStreamTrack();
   }
 
   public void setStreams(List<String> streamIds) {
@@ -103,13 +176,30 @@ public class RtpSender {
     nativeSetFrameEncryptor(nativeRtpSender, frameEncryptor.getNativeFrameEncryptor());
   }
 
+  /**
+   * Installs a transformer on this sender, replacing any installed one. It can't be uninstalled.
+   * With end-to-end encryption, install the cryptor and metadata transformer as one chain, so that
+   * unencrypted frames can't go out in between.
+   */
+  public void setFrameTransformer(FrameTransformer frameTransformer) {
+    checkRtpSenderExists();
+    if (frameTransformer == null) {
+      throw new IllegalArgumentException("frameTransformer must not be null.");
+    }
+    nativeSetFrameTransformer(nativeRtpSender, frameTransformer.getNativeFrameTransformer());
+  }
+
   public void dispose() {
     checkRtpSenderExists();
     if (dtmfSender != null) {
       dtmfSender.dispose();
     }
-    if (cachedTrack != null && ownsTrack) {
-      cachedTrack.dispose();
+    MediaStreamTrack owned;
+    synchronized (this) {
+      owned = ownsTrack ? cachedTrack : null;
+    }
+    if (owned != null) {
+      owned.dispose();
     }
     JniCommon.nativeReleaseRef(nativeRtpSender);
     nativeRtpSender = 0;
@@ -128,6 +218,8 @@ public class RtpSender {
   }
 
   private static native boolean nativeSetTrack(long rtpSender, long nativeTrack);
+
+  private static native void nativeSetFrameTransformer(long rtpSender, long nativeFrameTransformer);
 
   // This should increment the reference count of the track.
   // Will be released in dispose() or setTrack().
