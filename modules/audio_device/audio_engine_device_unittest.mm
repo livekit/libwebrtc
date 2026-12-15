@@ -199,18 +199,18 @@ TEST_F(AudioEngineDeviceTest, PlayoutStartAndStop) {
 // commits nothing.
 TEST_F(AudioEngineDeviceTest, FailedEnableRollsBackAndCommitsNothing) {
   observer_.FailOnce("WillEnable");
-  int32_t init = adm_->InitPlayout();
-  if (init == kAudioEnginePlayoutDeviceNotAvailableError) {
-    GTEST_SKIP() << "No output device";
-  }
-  EXPECT_EQ(init, kHookError);
+  EXPECT_EQ(adm_->InitPlayout(), kHookError);
   EXPECT_THAT(observer_.TakeCalls(),
               ElementsAre("DidCreate", "WillEnable(1,0)!", "WillRelease"));
   EXPECT_FALSE(adm_->PlayoutIsInitialized());
   EXPECT_FALSE(State().output_enabled);
 
   // The same request is retried.
-  ASSERT_EQ(adm_->InitPlayout(), 0);
+  int32_t retry = adm_->InitPlayout();
+  if (retry == kAudioEnginePlayoutDeviceNotAvailableError) {
+    GTEST_SKIP() << "No output device";
+  }
+  ASSERT_EQ(retry, 0);
   ASSERT_EQ(adm_->StartPlayout(), 0);
   EXPECT_TRUE(adm_->IsEngineRunning());
 }
