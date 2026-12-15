@@ -237,7 +237,7 @@ TEST_F(AudioEngineDeviceTest, FailedStartFromIdleRollsBackTheEnable) {
 // end itself stops nothing, and it commits nothing on failure: the next end
 // restarts.
 TEST_F(AudioEngineDeviceTest, FailedRestartAtInterruptionEnd) {
-  StartPlayoutOrSkip();
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
   if (IsSkipped()) return;
 
   adm_->OnInterruptionBegin(0);
@@ -275,7 +275,7 @@ class AudioEngineDeviceRecreateFailureTest
       public ::testing::WithParamInterface<RecreateFailure> {};
 
 TEST_P(AudioEngineDeviceRecreateFailureTest, LeavesNoEngineAndCommitsNothing) {
-  StartPlayoutOrSkip();
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
   if (IsSkipped()) return;
   const uint32_t count_before = State().default_output_device_update_count;
 
