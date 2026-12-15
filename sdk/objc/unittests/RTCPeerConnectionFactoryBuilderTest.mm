@@ -58,19 +58,22 @@ class ThreadCheckingAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
   }
 
   int32_t Init() override {
-    worker_ = webrtc::Thread::Current();
-    lifetime_->initialized = worker_ != nullptr;
+    webrtc::Thread* current = webrtc::Thread::Current();
+    worker_.store(current, std::memory_order_release);
+    lifetime_->initialized = current != nullptr;
     return 0;
   }
 
   ~ThreadCheckingAdm() override {
-    lifetime_->destroyed_on_worker = worker_ == webrtc::Thread::Current();
+    webrtc::Thread* worker = worker_.load(std::memory_order_acquire);
+    lifetime_->destroyed_on_worker =
+        worker != nullptr && worker == webrtc::Thread::Current();
     lifetime_->destroyed = true;
   }
 
  private:
   const std::shared_ptr<AdmLifetime> lifetime_;
-  webrtc::Thread* worker_ = nullptr;
+  std::atomic<webrtc::Thread*> worker_{nullptr};
 };
 
 }  // namespace
