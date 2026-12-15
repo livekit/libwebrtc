@@ -508,7 +508,8 @@ if (rtc_include_tests && !build_with_chromium) {
     if (is_linux || is_chromeos || is_mac || is_win) {
       sources += [ "audio_device_unittest.cc" ]
     }
-    if (is_mac && rtc_include_internal_audio_device) {
+    if (is_mac && rtc_include_internal_audio_device &&
+        !rtc_use_dummy_audio_file_devices) {
       # Runs the engine ADM on the host's output device, so it skips on a
       # host without one.
       sources += [ "audio_engine_device_unittest.mm" ]
