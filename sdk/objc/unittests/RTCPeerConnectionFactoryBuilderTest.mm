@@ -35,6 +35,7 @@ extern "C" {
 #include "api/video_codecs/video_encoder_factory.h"
 
 #include "modules/audio_device/include/audio_device_default.h"
+#include "rtc_base/checks.h"
 #include "rtc_base/system/unused.h"
 #include "rtc_base/thread.h"
 #include "test/create_test_field_trials.h"
@@ -52,7 +53,9 @@ class ThreadCheckingAdm : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
                               webrtc::AudioDeviceModule> {
  public:
   explicit ThreadCheckingAdm(const std::shared_ptr<AdmLifetime>& lifetime)
-      : lifetime_(lifetime) {}
+      : lifetime_(lifetime) {
+    RTC_CHECK(lifetime_ != nullptr);
+  }
 
   int32_t Init() override {
     worker_ = webrtc::Thread::Current();
