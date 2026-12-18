@@ -599,6 +599,143 @@ TEST_F(PeerConnectionRtpTestUnifiedPlan,
   EXPECT_EQ(2u, add_track_events.size());
 }
 
+namespace {
+
+// Has `callee` answer the offer it holds, then removes every a=msid line from
+// the answer, as a legacy endpoint would send it, and sets it on `caller`.
+bool SetAnswerWithoutMsid(PeerConnectionWrapper* caller,
+                          PeerConnectionWrapper* callee) {
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
+  if (!answer) {
+    return false;
+  }
+  RemoveSsrcsAndMsids(answer);
+  return caller->SetRemoteDescription(std::move(answer));
+}
+
+// Succeeds if every stream that a receiver of `wrapper` is in was announced
+// with OnAddStream and has not been removed with OnRemoveStream since.
+RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN()
+::testing::AssertionResult ReceiverStreamsAreAnnounced(
+    PeerConnectionWrapper* wrapper) {
+  for (const auto& receiver : wrapper->pc()->GetReceivers()) {
+    for (const auto& stream : receiver->streams()) {
+      if (wrapper->observer()->RemoteStream(stream->id()) != stream.get()) {
+        return ::testing::AssertionFailure()
+               << "stream " << stream->id() << " of receiver " << receiver->id()
+               << " was not announced";
+      }
+    }
+  }
+  return ::testing::AssertionSuccess();
+}
+RTC_ALLOW_PLAN_B_DEPRECATION_END()
+
+}  // namespace
+
+// Emulates an SFU that answers recvonly media sections with sendonly ones, and
+// signals a=msid only while someone publishes. Without a=msid anywhere, the
+// receivers go into a default stream. After they leave it and it is removed,
+// the next default stream must be announced with OnAddStream again.
+TEST_F(PeerConnectionRtpTestUnifiedPlan,
+       DefaultStreamIsAnnouncedAgainAfterRemoval) {
+  auto caller = CreatePeerConnection();
+  auto callee = CreatePeerConnection();
+
+  RtpTransceiverInit init;
+  init.direction = RtpTransceiverDirection::kRecvOnly;
+  caller->AddTransceiver(MediaType::AUDIO, init);
+  caller->AddTransceiver(MediaType::VIDEO, init);
+
+  ASSERT_TRUE(callee->SetRemoteDescription(caller->CreateOfferAndSetAsLocal()));
+  for (const auto& transceiver : callee->pc()->GetTransceivers()) {
+    ASSERT_TRUE(
+        transceiver->SetDirectionWithError(RtpTransceiverDirection::kSendOnly)
+            .ok());
+  }
+  ASSERT_TRUE(SetAnswerWithoutMsid(caller.get(), callee.get()));
+
+  auto receivers = caller->pc()->GetReceivers();
+  ASSERT_EQ(2u, receivers.size());
+  ASSERT_EQ(1u, receivers[0]->streams().size());
+  scoped_refptr<MediaStreamInterface> first_default_stream =
+      receivers[0]->streams()[0];
+  ASSERT_EQ(1u, receivers[1]->streams().size());
+  EXPECT_EQ(first_default_stream, receivers[1]->streams()[0]);
+  EXPECT_TRUE(ReceiverStreamsAreAnnounced(caller.get()));
+
+  // An answer with a=msid takes the receivers out of the default stream.
+  ASSERT_TRUE(caller->ExchangeOfferAnswerWith(callee.get()));
+  EXPECT_TRUE(receivers[0]->streams().empty());
+  EXPECT_TRUE(receivers[1]->streams().empty());
+  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
+  EXPECT_EQ(nullptr,
+            caller->observer()->RemoteStream(first_default_stream->id()));
+  RTC_ALLOW_PLAN_B_DEPRECATION_END();
+
+  // Without a=msid again, the receivers share a new default stream.
+  ASSERT_TRUE(callee->SetRemoteDescription(caller->CreateOfferAndSetAsLocal()));
+  ASSERT_TRUE(SetAnswerWithoutMsid(caller.get(), callee.get()));
+  ASSERT_EQ(1u, receivers[0]->streams().size());
+  scoped_refptr<MediaStreamInterface> second_default_stream =
+      receivers[0]->streams()[0];
+  ASSERT_EQ(1u, receivers[1]->streams().size());
+  EXPECT_EQ(second_default_stream, receivers[1]->streams()[0]);
+  EXPECT_TRUE(ReceiverStreamsAreAnnounced(caller.get()));
+  EXPECT_NE(first_default_stream->id(), second_default_stream->id());
+}
+
+// Emulates an SFU that, in one answer without a=msid, stops sending on one
+// media section and starts sending on another. The audio receiver is processed
+// first and empties the default stream, which is then removed. The video
+// receiver processed after it must get a new, announced default stream rather
+// than the one being removed.
+TEST_F(PeerConnectionRtpTestUnifiedPlan,
+       DefaultStreamRemovedAndNeededInSameDescription) {
+  auto caller = CreatePeerConnection();
+  auto callee = CreatePeerConnection();
+
+  RtpTransceiverInit init;
+  init.direction = RtpTransceiverDirection::kRecvOnly;
+  auto audio_transceiver = caller->AddTransceiver(MediaType::AUDIO, init);
+
+  ASSERT_TRUE(callee->SetRemoteDescription(caller->CreateOfferAndSetAsLocal()));
+  auto callee_audio_transceiver = callee->pc()->GetTransceivers()[0];
+  ASSERT_TRUE(callee_audio_transceiver
+                  ->SetDirectionWithError(RtpTransceiverDirection::kSendOnly)
+                  .ok());
+  ASSERT_TRUE(SetAnswerWithoutMsid(caller.get(), callee.get()));
+
+  auto audio_receiver = audio_transceiver->receiver();
+  ASSERT_EQ(1u, audio_receiver->streams().size());
+  scoped_refptr<MediaStreamInterface> first_default_stream =
+      audio_receiver->streams()[0];
+  EXPECT_TRUE(ReceiverStreamsAreAnnounced(caller.get()));
+
+  auto video_transceiver = caller->AddTransceiver(MediaType::VIDEO, init);
+  ASSERT_TRUE(callee->SetRemoteDescription(caller->CreateOfferAndSetAsLocal()));
+  ASSERT_EQ(2u, callee->pc()->GetTransceivers().size());
+  ASSERT_TRUE(callee_audio_transceiver
+                  ->SetDirectionWithError(RtpTransceiverDirection::kInactive)
+                  .ok());
+  ASSERT_TRUE(callee->pc()
+                  ->GetTransceivers()[1]
+                  ->SetDirectionWithError(RtpTransceiverDirection::kSendOnly)
+                  .ok());
+  ASSERT_TRUE(SetAnswerWithoutMsid(caller.get(), callee.get()));
+
+  EXPECT_TRUE(audio_receiver->streams().empty());
+  auto video_streams = video_transceiver->receiver()->streams();
+  ASSERT_EQ(1u, video_streams.size());
+  EXPECT_NE(first_default_stream, video_streams[0]);
+  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
+  EXPECT_EQ(nullptr,
+            caller->observer()->RemoteStream(first_default_stream->id()));
+  RTC_ALLOW_PLAN_B_DEPRECATION_END();
+  EXPECT_TRUE(ReceiverStreamsAreAnnounced(caller.get()));
+}
+
 // These tests examine the state of the peer connection as a result of
 // performing SetRemoteDescription().
 

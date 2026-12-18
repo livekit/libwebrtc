@@ -5289,6 +5289,10 @@ void SdpOfferAnswerHandler::RemoveRemoteStreamsIfEmpty(
         remote_stream->GetVideoTracks().empty()) {
       remote_streams_->RemoveStream(remote_stream.get());
       removed_streams->push_back(remote_stream);
+      // Forget a removed default stream so its next use is announced again.
+      if (remote_stream == missing_msid_default_stream_) {
+        missing_msid_default_stream_ = nullptr;
+      }
     }
   }
 }
