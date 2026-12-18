@@ -138,7 +138,11 @@ static void JNI_ExternalAudioProcessingFactory_Destroy(JNIEnv* env) {
       nullptr);
   default_processor_ptr->capture_post_processor()->SetExternalAudioProcessing(
       nullptr);
-  delete default_processor_ptr;
+  // Release the reference GetDefaultApm() kept and clear the pointer, so the
+  // other functions see no factory and the next GetDefaultApm() call creates a
+  // new one.
+  default_processor_ptr->Release();
+  default_processor_ptr = nullptr;
 }
 
 }  // namespace jni
