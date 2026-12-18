@@ -20,6 +20,7 @@
 
 @synthesize buffer = _buffer;
 @synthesize timeStamp;
+@synthesize metadata = _metadata;
 
 - (int)width {
   return _buffer.width;
@@ -38,9 +39,24 @@
 }
 
 - (RTC_OBJC_TYPE(RTCVideoFrame) *)newI420VideoFrame {
-  return [[RTC_OBJC_TYPE(RTCVideoFrame) alloc] initWithBuffer:[_buffer toI420]
-                                                     rotation:_rotation
-                                                  timeStampNs:_timeStampNs];
+  RTC_OBJC_TYPE(RTCVideoFrame) *frame =
+      [[RTC_OBJC_TYPE(RTCVideoFrame) alloc] initWithBuffer:[_buffer toI420]
+                                                  rotation:_rotation
+                                               timeStampNs:_timeStampNs
+                                                  metadata:_metadata];
+  frame.timeStamp = self.timeStamp;
+  return frame;
+}
+
+- (RTC_OBJC_TYPE(RTCVideoFrame) *)frameWithMetadata:
+    (nullable RTC_OBJC_TYPE(RTCFrameMetadata) *)metadata {
+  RTC_OBJC_TYPE(RTCVideoFrame) *frame =
+      [[RTC_OBJC_TYPE(RTCVideoFrame) alloc] initWithBuffer:_buffer
+                                                  rotation:_rotation
+                                               timeStampNs:_timeStampNs
+                                                  metadata:metadata];
+  frame.timeStamp = self.timeStamp;
+  return frame;
 }
 
 - (instancetype)initWithPixelBuffer:(CVPixelBufferRef)pixelBuffer
@@ -66,11 +82,22 @@
 - (instancetype)initWithBuffer:(id<RTC_OBJC_TYPE(RTCVideoFrameBuffer)>)buffer
                       rotation:(RTC_OBJC_TYPE(RTCVideoRotation))rotation
                    timeStampNs:(int64_t)timeStampNs {
+  return [self initWithBuffer:buffer
+                     rotation:rotation
+                  timeStampNs:timeStampNs
+                     metadata:nil];
+}
+
+- (instancetype)initWithBuffer:(id<RTC_OBJC_TYPE(RTCVideoFrameBuffer)>)buffer
+                      rotation:(RTC_OBJC_TYPE(RTCVideoRotation))rotation
+                   timeStampNs:(int64_t)timeStampNs
+                      metadata:(nullable RTC_OBJC_TYPE(RTCFrameMetadata) *)metadata {
   self = [super init];
   if (self) {
     _buffer = buffer;
     _rotation = rotation;
     _timeStampNs = timeStampNs;
+    _metadata = metadata;
   }
   return self;
 }

@@ -10,12 +10,19 @@
 
 #include "sdk/objc/native/src/objc_video_track_source.h"
 
+#import "base/RTCFrameMetadata.h"
 #import "base/RTCVideoFrame.h"
 #import "base/RTCVideoFrameBuffer.h"
 #import "components/video_frame_buffer/RTCCVPixelBuffer.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+
 #include "api/video/i420_buffer.h"
+#include "rtc_base/time_utils.h"
 #include "sdk/objc/native/src/objc_frame_buffer.h"
+#include "sdk/objc/native/src/objc_video_frame.h"
 
 @interface RTC_OBJC_TYPE(RTCObjCVideoSourceAdapter) ()
 @property(nonatomic) webrtc::ObjCVideoTrackSource *objCVideoTrackSource;
@@ -68,6 +75,22 @@ void ObjCVideoTrackSource::OnOutputFormatRequest(int width,
   webrtc::VideoFormat format(
       width, height, webrtc::VideoFormat::FpsToInterval(fps), 0);
   video_adapter()->OnOutputFormatRequest(format);
+}
+
+void ObjCVideoTrackSource::AddFrameMetadataTransformer(
+    scoped_refptr<FrameMetadataTransformer> transformer) {
+  MutexLock lock(&frame_metadata_mutex_);
+  if (std::find(frame_metadata_transformers_.begin(),
+                frame_metadata_transformers_.end(),
+                transformer) == frame_metadata_transformers_.end()) {
+    frame_metadata_transformers_.push_back(std::move(transformer));
+  }
+}
+
+void ObjCVideoTrackSource::RemoveFrameMetadataTransformer(
+    const scoped_refptr<FrameMetadataTransformer> &transformer) {
+  MutexLock lock(&frame_metadata_mutex_);
+  std::erase(frame_metadata_transformers_, transformer);
 }
 
 void ObjCVideoTrackSource::OnCapturedFrame(RTC_OBJC_TYPE(RTCVideoFrame) *
@@ -130,6 +153,22 @@ void ObjCVideoTrackSource::OnCapturedFrame(RTC_OBJC_TYPE(RTCVideoFrame) *
   if (apply_rotation() && rotation != kVideoRotation_0) {
     buffer = I420Buffer::Rotate(*buffer->ToI420(), rotation);
     rotation = kVideoRotation_0;
+  }
+
+  // Stored only for frames AdaptFrame() kept.
+  RTC_OBJC_TYPE(RTCFrameMetadata) *metadata = frame.metadata;
+  if (metadata != nil) {
+    MutexLock lock(&frame_metadata_mutex_);
+    if (!frame_metadata_transformers_.empty()) {
+      const FrameMetadata native_metadata = ToNativeFrameMetadata(metadata);
+      // The transformer finds these by the encoded frame's capture time, which
+      // WebRTC truncates to milliseconds from the timestamp below.
+      const int64_t capture_time_ms =
+          translated_timestamp_us / kNumMicrosecsPerMillisec;
+      for (const auto &transformer : frame_metadata_transformers_) {
+        transformer->StoreFrameMetadata(capture_time_ms, native_metadata);
+      }
+    }
   }
 
   OnFrame(VideoFrame::Builder()

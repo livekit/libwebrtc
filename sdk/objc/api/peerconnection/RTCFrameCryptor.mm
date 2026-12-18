@@ -27,6 +27,7 @@
 #import "helpers/NSString+StdString.h"
 
 #include "api/crypto/frame_crypto_transformer.h"
+#include "api/media_types.h"
 #include "api/rtp_receiver_interface.h"
 #include "api/rtp_sender_interface.h"
 
@@ -192,6 +193,64 @@ void RTCFrameCryptorDelegateAdapter::OnFrameCryptionStateChanged(const std::stri
   return self;
 }
 
+- (instancetype)initUninstalledWithFactory:(RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)factory
+                                 rtpSender:(RTC_OBJC_TYPE(RTCRtpSender) *)sender
+                             participantId:(NSString *)participantId
+                                 algorithm:(RTC_OBJC_TYPE(RTCCryptorAlgorithm))algorithm
+                               keyProvider:
+                                   (RTC_OBJC_TYPE(RTCFrameCryptorKeyProvider) *)keyProvider {
+  return [self initUninstalledWithFactory:factory
+                                mediaType:sender.nativeRtpSender->media_type()
+                            participantId:participantId
+                                algorithm:algorithm
+                              keyProvider:keyProvider];
+}
+
+- (instancetype)initUninstalledWithFactory:(RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)factory
+                               rtpReceiver:(RTC_OBJC_TYPE(RTCRtpReceiver) *)receiver
+                             participantId:(NSString *)participantId
+                                 algorithm:(RTC_OBJC_TYPE(RTCCryptorAlgorithm))algorithm
+                               keyProvider:
+                                   (RTC_OBJC_TYPE(RTCFrameCryptorKeyProvider) *)keyProvider {
+  return [self initUninstalledWithFactory:factory
+                                mediaType:receiver.nativeRtpReceiver->media_type()
+                            participantId:participantId
+                                algorithm:algorithm
+                              keyProvider:keyProvider];
+}
+
+// media_type() doesn't depend on the track, unlike the kind() the installing
+// initializers read.
+- (instancetype)initUninstalledWithFactory:(RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)factory
+                                 mediaType:(webrtc::MediaType)mediaType
+                             participantId:(NSString *)participantId
+                                 algorithm:(RTC_OBJC_TYPE(RTCCryptorAlgorithm))algorithm
+                               keyProvider:
+                                   (RTC_OBJC_TYPE(RTCFrameCryptorKeyProvider) *)keyProvider {
+  self = [super init];
+  if (self) {
+    _lock = OS_UNFAIR_LOCK_INIT;
+
+    os_unfair_lock_lock(&_lock);
+    _observer = webrtc::make_ref_counted<webrtc::RTCFrameCryptorDelegateAdapter>(self);
+    _participantId = participantId;
+
+    _frame_crypto_transformer =
+        webrtc::scoped_refptr<webrtc::FrameCryptorTransformer>(new webrtc::FrameCryptorTransformer(
+            factory.signalingThread, [participantId stdString],
+            mediaType == webrtc::MediaType::AUDIO ?
+                webrtc::FrameCryptorTransformer::MediaType::kAudioFrame :
+                webrtc::FrameCryptorTransformer::MediaType::kVideoFrame,
+            [self algorithmFromEnum:algorithm], keyProvider.nativeKeyProvider));
+
+    _frame_crypto_transformer->SetEnabled(false);
+    _frame_crypto_transformer->RegisterFrameCryptorTransformerObserver(_observer);
+    os_unfair_lock_unlock(&_lock);
+  }
+
+  return self;
+}
+
 - (void)dealloc {
   os_unfair_lock_lock(&_lock);
   if (_frame_crypto_transformer != nullptr) {
@@ -230,6 +289,15 @@ void RTCFrameCryptorDelegateAdapter::OnFrameCryptionStateChanged(const std::stri
     _frame_crypto_transformer->SetKeyIndex(keyIndex);
   }
   os_unfair_lock_unlock(&_lock);
+}
+
+#pragma mark - Private
+
+- (webrtc::scoped_refptr<webrtc::FrameTransformerInterface>)nativeFrameTransformer {
+  os_unfair_lock_lock(&_lock);
+  webrtc::scoped_refptr<webrtc::FrameTransformerInterface> transformer = _frame_crypto_transformer;
+  os_unfair_lock_unlock(&_lock);
+  return transformer;
 }
 
 @end

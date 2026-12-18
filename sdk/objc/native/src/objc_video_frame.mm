@@ -10,6 +10,9 @@
 
 #include "sdk/objc/native/src/objc_video_frame.h"
 
+#include <cstdint>
+
+#include "rtc_base/logging.h"
 #include "rtc_base/time_utils.h"
 #include "sdk/objc/native/src/objc_frame_buffer.h"
 
@@ -24,6 +27,22 @@ RTC_OBJC_TYPE(RTCVideoFrame) * ToObjCVideoFrame(const VideoFrame &frame) {
   videoFrame.timeStamp = frame.rtp_timestamp();
 
   return videoFrame;
+}
+
+FrameMetadata ToNativeFrameMetadata(RTC_OBJC_TYPE(RTCFrameMetadata) * metadata) {
+  FrameMetadata native_metadata;
+  native_metadata.user_timestamp_us = metadata.userTimestampUs;
+  native_metadata.frame_id = metadata.frameId;
+  NSData *user_data = metadata.userData;
+  if (user_data.length > frame_metadata::kMaxUserDataSize) {
+    RTC_LOG(LS_WARNING) << "Dropping frame metadata user data: "
+                        << user_data.length << " bytes exceeds the maximum of "
+                        << frame_metadata::kMaxUserDataSize << " bytes.";
+  } else if (user_data.length > 0) {
+    const uint8_t *bytes = static_cast<const uint8_t *>(user_data.bytes);
+    native_metadata.user_data.assign(bytes, bytes + user_data.length);
+  }
+  return native_metadata;
 }
 
 }  // namespace webrtc

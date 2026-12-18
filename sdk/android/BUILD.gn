@@ -1751,6 +1751,7 @@ if (is_android) {
         "instrumentationtests/src/org/webrtc/DefaultVideoEncoderFactoryTest.java",
         "instrumentationtests/src/org/webrtc/EglRendererTest.java",
         "instrumentationtests/src/org/webrtc/FileVideoCapturerTest.java",
+        "instrumentationtests/src/org/webrtc/FrameTransformerChainTest.java",
         "instrumentationtests/src/org/webrtc/GlRectDrawerTest.java",
         "instrumentationtests/src/org/webrtc/HardwareVideoEncoderTest.java",
         "instrumentationtests/src/org/webrtc/LoggableTest.java",

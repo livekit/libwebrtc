@@ -16,22 +16,44 @@
 
 package org.webrtc;
 
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+
 /**
  * Runs every frame through two transformers in the order given. It doesn't know what its stages
- * are, so the caller sets the order. A chain is itself a FrameTransformer, so chains can nest.
+ * are, so the caller sets the order. A chain is itself a FrameTransformer, so chains can nest, but
+ * a transformer can appear only once at any depth: it has one output, so a second appearance would
+ * loop frames.
  *
  * <p>Disposing a chain doesn't dispose its stages. Each Java object is disposed separately, and the
  * native references make the order safe.
  */
 public class FrameTransformerChain implements FrameTransformer {
   private long nativeFrameTransformerChain;
+  // The native pointers of the stages that aren't chains, at any depth. The native chain holds
+  // them, so none is freed, and its address reused, while this chain exists.
+  private final Set<Long> leaves = new HashSet<>();
 
+  /**
+   * @throws IllegalArgumentException if a stage is null, or if a transformer would appear in the
+   *     chain more than once, at any depth.
+   */
   public FrameTransformerChain(FrameTransformer first, FrameTransformer second) {
     if (first == null || second == null) {
       throw new IllegalArgumentException("Chain stages must not be null.");
     }
-    nativeFrameTransformerChain = nativeCreateFrameTransformerChain(
-        first.getNativeFrameTransformer(), second.getNativeFrameTransformer());
+    long nativeFirst = first.getNativeFrameTransformer();
+    long nativeSecond = second.getNativeFrameTransformer();
+    // Each chain built here has distinct leaves, so a transformer can only appear twice if it's in
+    // both stages.
+    leaves.addAll(leavesOf(first, nativeFirst));
+    for (long leaf : leavesOf(second, nativeSecond)) {
+      if (!leaves.add(leaf)) {
+        throw new IllegalArgumentException("A transformer can't appear in a chain twice.");
+      }
+    }
+    nativeFrameTransformerChain = nativeCreateFrameTransformerChain(nativeFirst, nativeSecond);
   }
 
   @Override
@@ -48,6 +70,11 @@ public class FrameTransformerChain implements FrameTransformer {
     checkExists();
     JniCommon.nativeReleaseRef(nativeFrameTransformerChain);
     nativeFrameTransformerChain = 0;
+  }
+
+  private static Set<Long> leavesOf(FrameTransformer stage, long nativeStage) {
+    return stage instanceof FrameTransformerChain ? ((FrameTransformerChain) stage).leaves
+                                                  : Collections.singleton(nativeStage);
   }
 
   private void checkExists() {

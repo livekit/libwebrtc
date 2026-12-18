@@ -15,6 +15,7 @@
  */
 
 #import "RTCFrameCryptor.h"
+#import "RTCFrameTransformer+Private.h"
 
 #include <string>
 #include "api/crypto/frame_crypto_transformer.h"
@@ -22,7 +23,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface RTC_OBJC_TYPE (RTCFrameCryptor)
-()
+() <RTC_OBJC_TYPE(RTCNativeFrameTransformer)>
 
     @end
 

@@ -11,6 +11,7 @@
 #import "RTCRtpSender+Private.h"
 
 #import "RTCDtmfSender+Private.h"
+#import "RTCFrameTransformer+Private.h"
 #import "RTCMediaStreamTrack+Private.h"
 #import "RTCRtpParameters+Private.h"
 #import "RTCRtpSender+Native.h"
@@ -103,6 +104,16 @@
 
 - (NSUInteger)hash {
   return (NSUInteger)_nativeRtpSender.get();
+}
+
+- (BOOL)setFrameTransformer:(id<RTC_OBJC_TYPE(RTCFrameTransformer)>)frameTransformer {
+  webrtc::scoped_refptr<webrtc::FrameTransformerInterface> nativeFrameTransformer =
+      webrtc::NativeFrameTransformerFor(frameTransformer);
+  if (nativeFrameTransformer == nullptr) {
+    return NO;
+  }
+  _nativeRtpSender->SetFrameTransformer(nativeFrameTransformer);
+  return YES;
 }
 
 #pragma mark - Native

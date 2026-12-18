@@ -16,6 +16,7 @@
 
 #import <Foundation/Foundation.h>
 
+#import "RTCFrameTransformer.h"
 #import "RTCMacros.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -50,7 +51,7 @@ RTC_OBJC_EXPORT
 @end
 
 RTC_OBJC_EXPORT
-@interface RTC_OBJC_TYPE (RTCFrameCryptor) : NSObject
+@interface RTC_OBJC_TYPE (RTCFrameCryptor) : NSObject <RTC_OBJC_TYPE(RTCFrameTransformer)>
 
 @property(nonatomic, assign) BOOL enabled;
 
@@ -71,6 +72,33 @@ RTC_OBJC_EXPORT
                            participantId:(NSString *)participantId
                                algorithm:(RTC_OBJC_TYPE(RTCCryptorAlgorithm))algorithm
                              keyProvider:(RTC_OBJC_TYPE(RTCFrameCryptorKeyProvider) *)keyProvider;
+
+/**
+ * Creates a cryptor for the sender's media type without installing it. Install
+ * it with setFrameTransformer:, alone or in an RTCFrameTransformerChain.
+ * Unlike initWithFactory:rtpSender:..., it works on a sender without a track.
+ */
+- (instancetype)initUninstalledWithFactory:(RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)factory
+                                 rtpSender:(RTC_OBJC_TYPE(RTCRtpSender) *)sender
+                             participantId:(NSString *)participantId
+                                 algorithm:(RTC_OBJC_TYPE(RTCCryptorAlgorithm))algorithm
+                               keyProvider:
+                                   (RTC_OBJC_TYPE(RTCFrameCryptorKeyProvider) *)keyProvider
+    NS_SWIFT_NAME(init(uninstalledWithFactory:rtpSender:participantId:algorithm:keyProvider:));
+
+/**
+ * Creates a cryptor for the receiver's media type without installing it.
+ * Install it with setFrameTransformer:, alone or in an
+ * RTCFrameTransformerChain. Unlike initWithFactory:rtpReceiver:..., it works on
+ * a receiver without a track.
+ */
+- (instancetype)initUninstalledWithFactory:(RTC_OBJC_TYPE(RTCPeerConnectionFactory) *)factory
+                               rtpReceiver:(RTC_OBJC_TYPE(RTCRtpReceiver) *)receiver
+                             participantId:(NSString *)participantId
+                                 algorithm:(RTC_OBJC_TYPE(RTCCryptorAlgorithm))algorithm
+                               keyProvider:
+                                   (RTC_OBJC_TYPE(RTCFrameCryptorKeyProvider) *)keyProvider
+    NS_SWIFT_NAME(init(uninstalledWithFactory:rtpReceiver:participantId:algorithm:keyProvider:));
 
 @end
 

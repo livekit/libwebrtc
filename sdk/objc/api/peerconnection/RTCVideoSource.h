@@ -10,6 +10,7 @@
 
 #import <Foundation/Foundation.h>
 
+#import "RTCFrameMetadataTransformer.h"
 #import "RTCMediaSource.h"
 #import "RTCVideoCapturer.h"
 #import "sdk/objc/base/RTCMacros.h"
@@ -31,6 +32,20 @@ RTC_OBJC_EXPORT
  * matter if e.g. 1280x720 or 720x1280 is requested.
  */
 - (void)adaptOutputFormatToWidth:(int)width height:(int)height fps:(int)fps;
+
+/**
+ * Links a send transformer to this source, so that it writes the metadata of
+ * frames from this source. A source can have more than one, one for each
+ * sender using it. Returns NO, and links nothing, for a receive transformer
+ * or for a source not made by RTCPeerConnectionFactory, such as a remote
+ * track's source or the source of a track read back from a sender.
+ */
+- (BOOL)addFrameMetadataTransformer:(RTC_OBJC_TYPE(RTCFrameMetadataTransformer) *)transformer
+    NS_SWIFT_NAME(addFrameMetadataTransformer(_:));
+
+/** Unlinks a transformer linked with addFrameMetadataTransformer:. */
+- (void)removeFrameMetadataTransformer:(RTC_OBJC_TYPE(RTCFrameMetadataTransformer) *)transformer
+    NS_SWIFT_NAME(removeFrameMetadataTransformer(_:));
 
 @end
 

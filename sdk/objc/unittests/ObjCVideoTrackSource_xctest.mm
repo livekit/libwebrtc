@@ -14,16 +14,28 @@
 #include "sdk/objc/native/src/objc_video_track_source.h"
 
 #import "api/video_frame_buffer/RTCNativeI420Buffer+Private.h"
+#import "base/RTCFrameMetadata.h"
 #import "base/RTCVideoFrame.h"
 #import "base/RTCVideoFrameBuffer.h"
 #import "components/video_frame_buffer/RTCCVPixelBuffer.h"
 #import "frame_buffer_helpers.h"
 
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
 #include "api/environment/environment_factory.h"
+#include "api/frame_metadata/frame_metadata_transformer.h"
+#include "api/make_ref_counted.h"
 #include "api/scoped_refptr.h"
+#include "api/test/mock_transformable_video_frame.h"
+#include "api/units/timestamp.h"
 #include "common_video/libyuv/include/webrtc_libyuv.h"
 #include "media/base/fake_video_renderer.h"
+#include "rtc_base/time_utils.h"
 #include "sdk/objc/native/api/video_frame.h"
+#include "sdk/objc/native/src/objc_video_frame.h"
 
 typedef void (^VideoSinkCallback)(RTC_OBJC_TYPE(RTCVideoFrame) *);
 
@@ -41,6 +53,53 @@ class ObjCCallbackVideoSink
  private:
   VideoSinkCallback callback_;
 };
+
+class RecordingCallback : public webrtc::TransformedFrameCallback {
+ public:
+  void OnTransformedFrame(
+      std::unique_ptr<webrtc::TransformableFrameInterface> frame) override {
+    std::span<const uint8_t> data = frame->GetData();
+    last_data_.assign(data.begin(), data.end());
+  }
+
+  const std::vector<uint8_t> &last_data() const { return last_data_; }
+
+ private:
+  std::vector<uint8_t> last_data_;
+};
+
+// The metadata a send transformer writes on an encoded frame with this capture
+// time, which is how the encoder reports a frame's capture time.
+std::optional<webrtc::FrameMetadata> SentMetadata(
+    const webrtc::scoped_refptr<webrtc::FrameMetadataTransformer> &transformer,
+    int64_t capture_time_ms) {
+  auto callback = webrtc::make_ref_counted<RecordingCallback>();
+  transformer->RegisterTransformedFrameCallback(callback);
+
+  auto frame =
+      std::make_unique<::testing::NiceMock<webrtc::MockTransformableVideoFrame>>();
+  auto data = std::make_shared<std::vector<uint8_t>>(
+      std::vector<uint8_t>{0x10, 0x20, 0x30, 0x40});
+  ON_CALL(*frame, GetData).WillByDefault([data] {
+    return std::span<const uint8_t>(*data);
+  });
+  ON_CALL(*frame, SetData).WillByDefault([data](std::span<const uint8_t> bytes) {
+    data->assign(bytes.begin(), bytes.end());
+  });
+  ON_CALL(*frame, CaptureTime)
+      .WillByDefault(::testing::Return(
+          std::optional<webrtc::Timestamp>(webrtc::Timestamp::Millis(capture_time_ms))));
+  transformer->Transform(std::move(frame));
+  transformer->UnregisterTransformedFrameCallback();
+
+  std::vector<uint8_t> stripped;
+  return webrtc::frame_metadata::ExtractTrailer(callback->last_data(), stripped,
+                                                /*is_av1=*/false);
+}
+
+NSData *MakeUserData(size_t size) {
+  return [NSMutableData dataWithLength:size];
+}
 
 }  // namespace
 
@@ -545,6 +604,130 @@ class ObjCCallbackVideoSink
   _video_source->OnCapturedFrame(frame);
 
   [self waitForExpectations:@[ callbackExpectation ] timeout:10.0];
+}
+
+#pragma mark - Frame metadata
+
+- (RTC_OBJC_TYPE(RTCVideoFrame) *)frameWithMetadata:(RTC_OBJC_TYPE(RTCFrameMetadata) *)metadata {
+  RTC_OBJC_TYPE(RTCI420Buffer) *buffer =
+      [[RTC_OBJC_TYPE(RTCI420Buffer) alloc] initWithFrameBuffer:CreateI420Gradient(640, 360)];
+  return [[RTC_OBJC_TYPE(RTCVideoFrame) alloc] initWithBuffer:buffer
+                                                     rotation:RTC_OBJC_TYPE(RTCVideoRotation_0)
+                                                  timeStampNs:5 * webrtc::kNumNanosecsPerSec
+                                                     metadata:metadata];
+}
+
+- (webrtc::scoped_refptr<webrtc::FrameMetadataTransformer>)linkedSendTransformer {
+  auto transformer = webrtc::make_ref_counted<webrtc::FrameMetadataTransformer>(
+      webrtc::FrameMetadataTransformer::Direction::kSend);
+  _video_source->AddFrameMetadataTransformer(transformer);
+  return transformer;
+}
+
+- (void)testFrameMetadataIsStoredUnderTheAlignedCaptureTimeInMs {
+  webrtc::scoped_refptr<webrtc::FrameMetadataTransformer> transformer = [self linkedSendTransformer];
+  webrtc::FakeVideoRenderer renderer;
+  webrtc::VideoSourceInterface<webrtc::VideoFrame> *video_source_interface = _video_source.get();
+  video_source_interface->AddOrUpdateSink(&renderer, webrtc::VideoSinkWants());
+
+  const uint8_t bytes[] = {1, 2, 3};
+  _video_source->OnCapturedFrame([self
+      frameWithMetadata:[[RTC_OBJC_TYPE(RTCFrameMetadata) alloc]
+                            initWithUserTimestampUs:123
+                                            frameId:7
+                                           userData:[NSData dataWithBytes:bytes length:sizeof(bytes)]]]);
+  video_source_interface->RemoveSink(&renderer);
+
+  XCTAssertEqual(renderer.num_rendered_frames(), 1);
+  // The aligned timestamp of the frame the source delivered, truncated to ms
+  // as WebRTC does for the encoded frame's capture time.
+  const int64_t captureTimeMs = renderer.timestamp_us() / webrtc::kNumMicrosecsPerMillisec;
+  std::optional<webrtc::FrameMetadata> sent = SentMetadata(transformer, captureTimeMs);
+  XCTAssertTrue(sent.has_value());
+  if (sent.has_value()) {
+    XCTAssertEqual(sent->user_timestamp_us, 123u);
+    XCTAssertEqual(sent->frame_id, 7u);
+    XCTAssertTrue(sent->user_data == std::vector<uint8_t>({1, 2, 3}));
+  }
+  XCTAssertFalse(SentMetadata(transformer, captureTimeMs + 1).has_value());
+}
+
+- (void)testFrameMetadataOfADroppedFrameIsNotStored {
+  webrtc::scoped_refptr<webrtc::FrameMetadataTransformer> transformer = [self linkedSendTransformer];
+  webrtc::FakeVideoRenderer renderer;
+  webrtc::VideoSourceInterface<webrtc::VideoFrame> *video_source_interface = _video_source.get();
+  video_source_interface->AddOrUpdateSink(&renderer, webrtc::VideoSinkWants());
+
+  // No pixels allowed, so AdaptFrame() drops every frame.
+  _video_source->OnOutputFormatRequest(0, 0, 30);
+  _video_source->OnCapturedFrame([self
+      frameWithMetadata:[[RTC_OBJC_TYPE(RTCFrameMetadata) alloc] initWithUserTimestampUs:0
+                                                                                 frameId:0
+                                                                                userData:MakeUserData(10)]]);
+  video_source_interface->RemoveSink(&renderer);
+
+  XCTAssertEqual(renderer.num_rendered_frames(), 0);
+  XCTAssertEqual(transformer->RetainedUserDataBytesForTesting(), 0u);
+}
+
+- (void)testRemovedTransformerStoresNothing {
+  webrtc::scoped_refptr<webrtc::FrameMetadataTransformer> transformer = [self linkedSendTransformer];
+  _video_source->RemoveFrameMetadataTransformer(transformer);
+  // The source drops every frame while nothing is listening.
+  webrtc::FakeVideoRenderer renderer;
+  webrtc::VideoSourceInterface<webrtc::VideoFrame> *video_source_interface = _video_source.get();
+  video_source_interface->AddOrUpdateSink(&renderer, webrtc::VideoSinkWants());
+
+  _video_source->OnCapturedFrame([self
+      frameWithMetadata:[[RTC_OBJC_TYPE(RTCFrameMetadata) alloc] initWithUserTimestampUs:0
+                                                                                 frameId:0
+                                                                                userData:MakeUserData(10)]]);
+  video_source_interface->RemoveSink(&renderer);
+
+  XCTAssertEqual(renderer.num_rendered_frames(), 1);
+  XCTAssertEqual(transformer->RetainedUserDataBytesForTesting(), 0u);
+}
+
+// The counterpart of JNI's JavaToNativeFrameMetadata check. End to end this
+// looks the same as the transformer dropping the data, so only this shows that
+// the source doesn't copy it.
+- (void)testUserDataOverTheMaximumIsDroppedBeforeItsCopied {
+  const size_t maximum = webrtc::frame_metadata::kMaxUserDataSize;
+  XCTAssertEqual(maximum, 248u);
+
+  webrtc::FrameMetadata oversized = webrtc::ToNativeFrameMetadata([[RTC_OBJC_TYPE(RTCFrameMetadata) alloc]
+      initWithUserTimestampUs:5
+                      frameId:6
+                     userData:MakeUserData(maximum + 1)]);
+  XCTAssertTrue(oversized.user_data.empty());
+  XCTAssertEqual(oversized.user_timestamp_us, 5u);
+  XCTAssertEqual(oversized.frame_id, 6u);
+
+  webrtc::FrameMetadata largest = webrtc::ToNativeFrameMetadata([[RTC_OBJC_TYPE(RTCFrameMetadata) alloc]
+      initWithUserTimestampUs:0
+                      frameId:0
+                     userData:MakeUserData(maximum)]);
+  XCTAssertEqual(largest.user_data.size(), maximum);
+}
+
+- (void)testLargestUserDataIsStored {
+  webrtc::scoped_refptr<webrtc::FrameMetadataTransformer> transformer = [self linkedSendTransformer];
+  // The source drops every frame while nothing is listening.
+  webrtc::FakeVideoRenderer renderer;
+  webrtc::VideoSourceInterface<webrtc::VideoFrame> *video_source_interface = _video_source.get();
+  video_source_interface->AddOrUpdateSink(&renderer, webrtc::VideoSinkWants());
+
+  // Alone in the trailer, so the whole maximum fits.
+  _video_source->OnCapturedFrame([self
+      frameWithMetadata:[[RTC_OBJC_TYPE(RTCFrameMetadata) alloc]
+                            initWithUserTimestampUs:0
+                                            frameId:0
+                                           userData:MakeUserData(webrtc::frame_metadata::kMaxUserDataSize)]]);
+  video_source_interface->RemoveSink(&renderer);
+
+  XCTAssertEqual(renderer.num_rendered_frames(), 1);
+  XCTAssertGreaterThanOrEqual(transformer->RetainedUserDataBytesForTesting(),
+                              webrtc::frame_metadata::kMaxUserDataSize);
 }
 
 @end

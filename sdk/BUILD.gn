@@ -86,6 +86,8 @@ if (is_ios || is_mac) {
       "objc/base/RTCCodecSpecificInfo.h",
       "objc/base/RTCEncodedImage.h",
       "objc/base/RTCEncodedImage.m",
+      "objc/base/RTCFrameMetadata.h",
+      "objc/base/RTCFrameMetadata.m",
       "objc/base/RTCI420Buffer.h",
       "objc/base/RTCLogging.h",
       "objc/base/RTCLogging.mm",
@@ -576,6 +578,31 @@ if (is_ios || is_mac) {
       }
     }
 
+    # Separate from peerconnectionfactory_base_objc because videosource_objc,
+    # which that target depends on, uses it too.
+    rtc_library("frame_transformer_objc") {
+      sources = [
+        "objc/api/peerconnection/RTCFrameMetadataTransformer+Private.h",
+        "objc/api/peerconnection/RTCFrameMetadataTransformer.h",
+        "objc/api/peerconnection/RTCFrameMetadataTransformer.mm",
+        "objc/api/peerconnection/RTCFrameTransformer+Private.h",
+        "objc/api/peerconnection/RTCFrameTransformer.h",
+        "objc/api/peerconnection/RTCFrameTransformerChain.h",
+        "objc/api/peerconnection/RTCFrameTransformerChain.mm",
+      ]
+
+      configs += [ "..:common_objc" ]
+      public_configs = [ ":common_config_objc" ]
+
+      deps = [
+        ":base_objc",
+        "../api:frame_transformer_interface",
+        "../api:make_ref_counted",
+        "../api:scoped_refptr",
+        "../api/frame_metadata:frame_metadata_transformer",
+      ]
+    }
+
     rtc_library("videosource_objc") {
       sources = [
         "objc/api/peerconnection/RTCVideoSource+Private.h",
@@ -585,6 +612,7 @@ if (is_ios || is_mac) {
 
       deps = [
         ":base_objc",
+        ":frame_transformer_objc",
         ":mediasource_objc",
         ":native_video",
         ":videoframebuffer_objc",
@@ -1239,6 +1267,7 @@ if (is_ios || is_mac) {
         ":base_native_additions_objc",
         ":base_objc",
         ":file_logger_objc",
+        ":frame_transformer_objc",
         ":helpers_objc",
         ":mediaconstraints_objc",
         ":mediasource_objc",
@@ -1254,6 +1283,7 @@ if (is_ios || is_mac) {
         "../api:data_channel_interface",
         "../api/crypto:frame_crypto_transformer",
         "../api:dtmf_sender_interface",
+        "../api:frame_transformer_interface",
         "../api:enable_media",
         "../api:field_trials",
         "../api:field_trials_view",
@@ -1340,6 +1370,7 @@ if (is_ios || is_mac) {
             "objc/unittests/RTCDefaultVideoEncoderFactory_xctest.mm",
             "objc/unittests/RTCEncodedImage_xctest.mm",
             "objc/unittests/RTCFileVideoCapturer_xctest.mm",
+            "objc/unittests/RTCFrameMetadata_xctest.mm",
             "objc/unittests/RTCH264ProfileLevelId_xctest.m",
             "objc/unittests/RTCIceCandidateTest.mm",
             "objc/unittests/RTCIceServerTest.mm",
@@ -1371,6 +1402,7 @@ if (is_ios || is_mac) {
             ":base_objc",
             ":callback_logger_objc",
             ":default_codec_factory_objc",
+            ":frame_transformer_objc",
             ":framework_objc",
             ":helpers_objc",
             ":mediaconstraints_objc",
@@ -1385,10 +1417,15 @@ if (is_ios || is_mac) {
             ":videosource_objc",
             ":videotoolbox_objc",
             "../api:data_channel_interface",
+            "../api:frame_transformer_interface",
             "../api:jsep",
             "../api:make_ref_counted",
+            "../api:mock_transformable_video_frame",
             "../api:rtc_error_matchers",
             "../api:scoped_refptr",
+            "../api/crypto:frame_crypto_transformer",
+            "../api/frame_metadata:frame_metadata_transformer",
+            "../api/units:timestamp",
             "../api/audio:audio_device",
             "../api/audio:audio_processing",
             "../api/audio_codecs:builtin_audio_decoder_factory",
@@ -1407,6 +1444,7 @@ if (is_ios || is_mac) {
             "../rtc_base:checks",
             "../rtc_base:refcount",
             "../rtc_base:rtc_event",
+            "../rtc_base:timeutils",
             "../rtc_base:threading",
             "../rtc_base/system:unused",
             "../system_wrappers",
@@ -1490,6 +1528,7 @@ if (is_ios || is_mac) {
         common_objc_headers = [
           "objc/base/RTCCodecSpecificInfo.h",
           "objc/base/RTCEncodedImage.h",
+          "objc/base/RTCFrameMetadata.h",
           "objc/base/RTCI420Buffer.h",
           "objc/base/RTCLogging.h",
           "objc/base/RTCMacros.h",
@@ -1540,6 +1579,9 @@ if (is_ios || is_mac) {
           "objc/api/peerconnection/RTCDataPacketCryptor.h",
           "objc/api/peerconnection/RTCFrameCryptor.h",
           "objc/api/peerconnection/RTCFrameCryptorKeyProvider.h",
+          "objc/api/peerconnection/RTCFrameMetadataTransformer.h",
+          "objc/api/peerconnection/RTCFrameTransformer.h",
+          "objc/api/peerconnection/RTCFrameTransformerChain.h",
           "objc/api/peerconnection/RTCFieldTrials.h",
           "objc/api/peerconnection/RTCIceCandidate.h",
           "objc/api/peerconnection/RTCIceCandidateErrorEvent.h",
@@ -1691,6 +1733,9 @@ if (is_ios || is_mac) {
           "objc/api/peerconnection/RTCDtmfSender.h",
           "objc/api/peerconnection/RTCFrameCryptor.h",
           "objc/api/peerconnection/RTCFrameCryptorKeyProvider.h",
+          "objc/api/peerconnection/RTCFrameMetadataTransformer.h",
+          "objc/api/peerconnection/RTCFrameTransformer.h",
+          "objc/api/peerconnection/RTCFrameTransformerChain.h",
           "objc/api/peerconnection/RTCFieldTrials.h",
           "objc/api/peerconnection/RTCIceCandidate.h",
           "objc/api/peerconnection/RTCIceCandidateErrorEvent.h",
@@ -1735,6 +1780,7 @@ if (is_ios || is_mac) {
           "objc/api/video_frame_buffer/RTCNativeMutableI420Buffer.h",
           "objc/base/RTCCodecSpecificInfo.h",
           "objc/base/RTCEncodedImage.h",
+          "objc/base/RTCFrameMetadata.h",
           "objc/base/RTCI420Buffer.h",
           "objc/base/RTCLogging.h",
           "objc/base/RTCMacros.h",
@@ -1965,7 +2011,9 @@ if (is_ios || is_mac) {
         ":vpx_codec_constants",
         ":wrapped_native_codec_objc",
         "../api:make_ref_counted",
+        "../api:scoped_refptr",
         "../api/environment",
+        "../api/frame_metadata:frame_metadata_transformer",
         "../api/video:video_frame",
         "../api/video:video_rtp_headers",
         "../api/video_codecs:video_codecs_api",
@@ -1977,8 +2025,10 @@ if (is_ios || is_mac) {
         "../modules/video_coding:video_codec_interface",
         "../rtc_base:checks",
         "../rtc_base:logging",
+        "../rtc_base:macromagic",
         "../rtc_base:timestamp_aligner",
         "../rtc_base:timeutils",
+        "../rtc_base/synchronization:mutex",
       ]
     }
 

@@ -210,7 +210,9 @@ class RTC_EXPORT FrameMetadataTransformer : public FrameTransformerInterface {
 // Runs every frame through `first`, then `second`, then the callback the
 // stream registered. The chain doesn't know what its stages are and doesn't
 // reorder them by direction, so the caller sets the order. A chain is itself a
-// transformer, so chains can nest.
+// transformer, so chains can nest, but a transformer must appear only once at
+// any depth: it has one output, so a second appearance would loop frames. The
+// ObjC and Java chains check this.
 //
 // Stages get the same kind of callback registration the stream makes, global or
 // per-SSRC, because a stage may only use one kind. FrameCryptorTransformer uses

@@ -11,12 +11,18 @@
 #ifndef SDK_OBJC_NATIVE_SRC_OBJC_VIDEO_FRAME_H_
 #define SDK_OBJC_NATIVE_SRC_OBJC_VIDEO_FRAME_H_
 
+#include "api/frame_metadata/frame_metadata_transformer.h"
 #include "api/video/video_frame.h"
+#import "base/RTCFrameMetadata.h"
 #import "base/RTCVideoFrame.h"
 
 namespace webrtc {
 
 RTC_OBJC_TYPE(RTCVideoFrame) * ToObjCVideoFrame(const VideoFrame& frame);
+
+// Drops user data longer than frame_metadata::kMaxUserDataSize without copying
+// it, since it can never fit in a trailer, and keeps the other fields.
+FrameMetadata ToNativeFrameMetadata(RTC_OBJC_TYPE(RTCFrameMetadata) * metadata);
 
 }  // namespace webrtc
 

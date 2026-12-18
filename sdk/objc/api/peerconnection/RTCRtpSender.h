@@ -11,6 +11,7 @@
 #import <Foundation/Foundation.h>
 
 #import "RTCDtmfSender.h"
+#import "RTCFrameTransformer.h"
 #import "RTCMediaStreamTrack.h"
 #import "RTCRtpParameters.h"
 #import "sdk/objc/base/RTCMacros.h"
@@ -49,6 +50,14 @@ RTC_OBJC_EXPORT
 @interface RTC_OBJC_TYPE (RTCRtpSender) : NSObject <RTC_OBJC_TYPE(RTCRtpSender)>
 
 - (instancetype)init NS_UNAVAILABLE;
+
+/** Installs a frame transformer, replacing any installed one. It can't be
+ *  uninstalled. With end-to-end encryption, install the cryptor and the
+ *  metadata transformer as one RTCFrameTransformerChain, so that unencrypted
+ *  frames can't go out in between. Returns NO, and installs nothing, if the
+ *  transformer isn't one of this framework's types.
+ */
+- (BOOL)setFrameTransformer:(id<RTC_OBJC_TYPE(RTCFrameTransformer)>)frameTransformer;
 
 @end
 

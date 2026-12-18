@@ -13,8 +13,14 @@
 
 #import "base/RTCVideoCapturer.h"
 
+#include <vector>
+
 #include "api/environment/environment.h"
+#include "api/frame_metadata/frame_metadata_transformer.h"
+#include "api/scoped_refptr.h"
 #include "media/base/adapted_video_track_source.h"
+#include "rtc_base/synchronization/mutex.h"
+#include "rtc_base/thread_annotations.h"
 #include "rtc_base/timestamp_aligner.h"
 #include "sdk/objc/base/RTCMacros.h"
 
@@ -47,6 +53,13 @@ class ObjCVideoTrackSource : public AdaptedVideoTrackSource {
   // Called by RTCVideoSource.
   void OnOutputFormatRequest(int width, int height, int fps);
 
+  // Links a send transformer to this source. The metadata of frames delivered
+  // to OnCapturedFrame() is stored in every linked transformer.
+  void AddFrameMetadataTransformer(
+      scoped_refptr<FrameMetadataTransformer> transformer);
+  void RemoveFrameMetadataTransformer(
+      const scoped_refptr<FrameMetadataTransformer>& transformer);
+
  private:
   const Environment env_;
   VideoBroadcaster broadcaster_;
@@ -54,6 +67,10 @@ class ObjCVideoTrackSource : public AdaptedVideoTrackSource {
 
   RTC_OBJC_TYPE(RTCObjCVideoSourceAdapter)* adapter_;
   bool is_screencast_;
+
+  Mutex frame_metadata_mutex_;
+  std::vector<scoped_refptr<FrameMetadataTransformer>>
+      frame_metadata_transformers_ RTC_GUARDED_BY(frame_metadata_mutex_);
 };
 
 }  // namespace webrtc

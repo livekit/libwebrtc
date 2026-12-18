@@ -11,6 +11,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 
+#import "sdk/objc/base/RTCFrameMetadata.h"
 #import "sdk/objc/base/RTCMacros.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -44,6 +45,13 @@ RTC_OBJC_EXPORT
 
 @property(nonatomic, readonly) id<RTC_OBJC_TYPE(RTCVideoFrameBuffer)> buffer;
 
+/** Packet trailer values for a captured frame, written by the
+ *  RTCFrameMetadataTransformers linked to the RTCVideoSource it's delivered to.
+ *  nil on received frames.
+ */
+@property(nonatomic, readonly, nullable) RTC_OBJC_TYPE(RTCFrameMetadata) *
+    metadata;
+
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)new NS_UNAVAILABLE;
 
@@ -76,10 +84,24 @@ RTC_OBJC_EXPORT
                       rotation:(RTC_OBJC_TYPE(RTCVideoRotation))rotation
                    timeStampNs:(int64_t)timeStampNs;
 
+/** Initialize an RTCVideoFrame from a frame buffer, rotation, timestamp and
+ *  packet trailer values.
+ */
+- (instancetype)initWithBuffer:(id<RTC_OBJC_TYPE(RTCVideoFrameBuffer)>)frameBuffer
+                      rotation:(RTC_OBJC_TYPE(RTCVideoRotation))rotation
+                   timeStampNs:(int64_t)timeStampNs
+                      metadata:(nullable RTC_OBJC_TYPE(RTCFrameMetadata) *)metadata;
+
 /** Return a frame that is guaranteed to be I420, i.e. it is possible to access
- *  the YUV data on it.
+ *  the YUV data on it. It keeps the metadata and timeStamp.
  */
 - (RTC_OBJC_TYPE(RTCVideoFrame) *)newI420VideoFrame;
+
+/** Return a copy of this frame, sharing its buffer, with `metadata` in place of
+ *  its own.
+ */
+- (RTC_OBJC_TYPE(RTCVideoFrame) *)frameWithMetadata:
+    (nullable RTC_OBJC_TYPE(RTCFrameMetadata) *)metadata;
 
 @end
 
