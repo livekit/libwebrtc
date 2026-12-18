@@ -50,10 +50,25 @@ typedef NS_ENUM(NSInteger, RTC_OBJC_TYPE(RTCAudioDuckingLevel)) {
 };
 
 // Recovery policy when iOS resets media services (AVAudioSessionMediaServicesWereResetNotification).
-// Values must match webrtc::AudioDeviceModule::MediaServicesResetRecoveryPolicy.
+/// Recovery policy when iOS resets media services
+/// (`AVAudioSessionMediaServicesWereResetNotification`).
+/// Values must match webrtc::AudioDeviceModule::MediaServicesResetRecoveryPolicy.
 typedef NS_ENUM(NSInteger, RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicy)) {
+  /// Notify delegate, tear down the dead engine, and attempt a single-shot rebuild if demand exists.
   RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicyAutomatic) = 0,
+  /// Notify delegate, tear down the dead engine, and defer rebuilding until `recoverAudioEngine` succeeds or demand drops.
   RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicyManual) = 1,
+};
+
+/// Recovery policy when an iOS audio session interruption ends.
+/// Values must match webrtc::AudioDeviceModule::InterruptionRecoveryPolicy.
+typedef NS_ENUM(NSInteger, RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicy)) {
+  /// Always attempt to resume automatically when the interruption ends.
+  RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyAutomatic) = 0,
+  /// Resume automatically when `shouldResume` is YES; otherwise tear down and wait for `recoverAudioEngine`.
+  RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyAutomaticWhenShouldResume) = 1,
+  /// Always tear down on interruption end and wait until `recoverAudioEngine` succeeds or demand drops.
+  RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyManual) = 2,
 };
 
 typedef struct {
@@ -283,8 +298,10 @@ RTC_OBJC_EXPORT @protocol RTC_OBJC_TYPE
 // hint. YES means the app may resume audio now, for example after a phone call
 // ends. NO means the system leaves resuming to the user, for example after the
 // user started music in another app. The ends RTCAudioSession sends on its own
-// always pass YES. The module clears its interruption state regardless of
-// this hint.
+// always pass YES. By default (`interruptionRecoveryPolicy == .automatic`),
+// the module restarts the engine whatever the value. Under
+// `.automaticWhenShouldResume` or `.manual`, a held interruption is deferred
+// until `recoverAudioEngine` is called.
 - (void)audioDeviceModule:(RTC_OBJC_TYPE(RTCAudioDeviceModule) *)audioDeviceModule
     didBeginInterruptionWithReason:(AVAudioSessionInterruptionReason)reason
     NS_SWIFT_NAME(audioDeviceModule(_:didBeginInterruptionWithReason:));
@@ -356,6 +373,8 @@ RTC_OBJC_EXPORT
 @property(nonatomic, readonly) BOOL isPlaying;
 @property(nonatomic, readonly) BOOL isRecording;
 @property(nonatomic, readonly) BOOL isEngineRunning;
+/// Whether the iOS audio session is currently interrupted.
+@property(nonatomic, readonly) BOOL isInterrupted;
 @property(nonatomic, readonly) BOOL isMicrophoneMuted;
 - (NSInteger)setMicrophoneMuted:(BOOL)muted;
 
@@ -411,9 +430,15 @@ RTC_OBJC_EXPORT
 @property(nonatomic, assign) RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicy)
     mediaServicesResetRecoveryPolicy;
 
-/// Rebuilds a torn-down audio engine after a media-services reset when manual
-/// recovery deferred automatic rebuilding. Safe to call idempotently when no
-/// recovery is pending.
+/// Recovery policy when an iOS audio session interruption ends. Defaults to
+/// automatic.
+@property(nonatomic, assign) RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicy)
+    interruptionRecoveryPolicy;
+
+/// Rebuilds a torn-down audio engine after a media-services reset or held
+/// interruption when recovery deferred automatic rebuilding.
+/// Safe to call idempotently when no recovery is pending. Returns 0 on success
+/// or a non-zero error code on failure.
 - (NSInteger)recoverAudioEngine;
 
 /// Diagnostic snapshot of platform audio processing state. Requested values are

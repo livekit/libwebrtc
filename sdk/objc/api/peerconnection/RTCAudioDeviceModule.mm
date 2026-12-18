@@ -91,6 +91,31 @@ inline RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicy)
   }
 }
 
+inline webrtc::AudioDeviceModule::InterruptionRecoveryPolicy
+InterruptionRecoveryPolicyToRTC(RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicy) policy) {
+  switch (policy) {
+    case RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyAutomatic):
+      return webrtc::AudioDeviceModule::InterruptionRecoveryPolicy::kAutomatic;
+    case RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyAutomaticWhenShouldResume):
+      return webrtc::AudioDeviceModule::InterruptionRecoveryPolicy::kAutomaticWhenShouldResume;
+    case RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyManual):
+      return webrtc::AudioDeviceModule::InterruptionRecoveryPolicy::kManual;
+  }
+}
+
+inline RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicy)
+    InterruptionRecoveryPolicyToObjC(
+        webrtc::AudioDeviceModule::InterruptionRecoveryPolicy policy) {
+  switch (policy) {
+    case webrtc::AudioDeviceModule::InterruptionRecoveryPolicy::kAutomatic:
+      return RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyAutomatic);
+    case webrtc::AudioDeviceModule::InterruptionRecoveryPolicy::kAutomaticWhenShouldResume:
+      return RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyAutomaticWhenShouldResume);
+    case webrtc::AudioDeviceModule::InterruptionRecoveryPolicy::kManual:
+      return RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyManual);
+  }
+}
+
 inline webrtc::AudioEngineDevice *AudioEngineDeviceOrNull(webrtc::AudioDeviceModule *module,
                                                           RTC_OBJC_TYPE(RTCAudioDeviceModuleType)
                                                               module_type) {
@@ -449,6 +474,14 @@ class AudioDeviceObserver : public webrtc::AudioDeviceObserver {
   return _workerThread->BlockingCall([module] { return module->IsEngineRunning(); });
 }
 
+- (BOOL)isInterrupted {
+  webrtc::AudioEngineDevice *module =
+      AudioEngineDeviceOrNull(_native.get(), _audioDeviceModuleType);
+  if (module == nullptr) return NO;
+
+  return _workerThread->BlockingCall([module] { return module->IsInterrupted(); });
+}
+
 - (BOOL)isMicrophoneMuted {
   return _workerThread->BlockingCall([self] {
     bool value = false;
@@ -727,6 +760,29 @@ class AudioDeviceObserver : public webrtc::AudioDeviceObserver {
 
   _workerThread->BlockingCall([module, policy] {
     module->SetMediaServicesResetRecoveryPolicy(MediaServicesResetRecoveryPolicyToRTC(policy));
+  });
+}
+
+- (RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicy))interruptionRecoveryPolicy {
+  webrtc::AudioEngineDevice *module =
+      AudioEngineDeviceOrNull(_native.get(), _audioDeviceModuleType);
+  if (module == nullptr) {
+    return RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicyAutomatic);
+  }
+
+  return _workerThread->BlockingCall([module] {
+    return InterruptionRecoveryPolicyToObjC(module->GetInterruptionRecoveryPolicy());
+  });
+}
+
+- (void)setInterruptionRecoveryPolicy:
+    (RTC_OBJC_TYPE(RTCAudioInterruptionRecoveryPolicy))policy {
+  webrtc::AudioEngineDevice *module =
+      AudioEngineDeviceOrNull(_native.get(), _audioDeviceModuleType);
+  if (module == nullptr) return;
+
+  _workerThread->BlockingCall([module, policy] {
+    module->SetInterruptionRecoveryPolicy(InterruptionRecoveryPolicyToRTC(policy));
   });
 }
 

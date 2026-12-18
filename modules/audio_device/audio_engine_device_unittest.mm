@@ -88,6 +88,16 @@ class RecordingObserver : public AudioDeviceObserver {
                                    AVAudioFormat* format, NSDictionary* context) override {
     return Record("WillConnectInput", engine);
   }
+  void OnAudioSessionInterruptionBegan(uint32_t reason) override {
+    if (record_session_events_) {
+      calls_.push_back("InterruptionBegan");
+    }
+  }
+  void OnAudioSessionInterruptionEnded(bool should_resume) override {
+    if (record_session_events_) {
+      calls_.push_back(should_resume ? "InterruptionEnded(1)" : "InterruptionEnded(0)");
+    }
+  }
   void OnAudioSessionMediaServicesReset() override {
     if (record_session_events_) {
       calls_.push_back("MediaServicesReset");
@@ -784,7 +794,7 @@ TEST_F(AudioEngineDeviceTest, MediaServicesResetManualDefersRebuildUntilRecoverA
   EXPECT_EQ(adm_->StartPlayout(), 0);
   adm_->OnInterruptionEnd(true);
   ProcessPendingTasks();
-  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("InterruptionEnded(1)"));
   EXPECT_FALSE(adm_->IsEngineRunning());
 
   // Failed RecoverAudioEngine under manual policy keeps reset_pending_ set.
@@ -840,6 +850,114 @@ TEST_F(AudioEngineDeviceTest, MediaServicesResetWhileIdleNotifiesObserverWithout
   EXPECT_FALSE(adm_->IsEngineRunning());
   EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
   EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+}
+
+TEST_F(AudioEngineDeviceTest, InterruptionRecoveryAutomaticWhenShouldResumeHoldsOnFalseAndRecovers) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  EXPECT_EQ(adm_->GetInterruptionRecoveryPolicy(),
+            AudioDeviceModule::InterruptionRecoveryPolicy::kAutomatic);
+  ASSERT_EQ(adm_->SetInterruptionRecoveryPolicy(
+                AudioDeviceModule::InterruptionRecoveryPolicy::kAutomaticWhenShouldResume),
+            0);
+  EXPECT_EQ(adm_->GetInterruptionRecoveryPolicy(),
+            AudioDeviceModule::InterruptionRecoveryPolicy::kAutomaticWhenShouldResume);
+  observer_.SetRecordSessionEvents(true);
+
+  adm_->OnInterruptionBegin(0);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("InterruptionBegan", "DidStop(1,0)"));
+  EXPECT_TRUE(adm_->IsInterrupted());
+
+  adm_->OnInterruptionEnd(false);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("InterruptionEnded(0)", "DidDisable(0,0)", "WillRelease"));
+  EXPECT_FALSE(adm_->IsInterrupted());
+  EXPECT_FALSE(adm_->Playing());
+  EXPECT_FALSE(adm_->IsEngineRunning());
+
+  // Subsequent state requests stay deferred while held.
+  EXPECT_EQ(adm_->StartPlayout(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+  EXPECT_FALSE(adm_->IsEngineRunning());
+
+  // Failed RecoverAudioEngine preserves the interruption hold.
+  FailEngineStartOnce();
+  EXPECT_EQ(adm_->RecoverAudioEngine(), kAudioEnginePlayoutStartError);
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidCreate", "WillEnable(1,0)", "WillConnectOutput", "WillStart(1,0)",
+                          "DidDisable(0,0)", "WillRelease"));
+  EXPECT_EQ(adm_->StartPlayout(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  // Successful RecoverAudioEngine rebuilds and clears the hold.
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidCreate", "WillEnable(1,0)", "WillConnectOutput", "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, InterruptionRecoveryAutomaticWhenShouldResumeAutoResumesOnTrue) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  ASSERT_EQ(adm_->SetInterruptionRecoveryPolicy(
+                AudioDeviceModule::InterruptionRecoveryPolicy::kAutomaticWhenShouldResume),
+            0);
+  adm_->OnInterruptionBegin(0);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("DidStop(1,0)"));
+
+  adm_->OnInterruptionEnd(true);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("WillStart(1,0)"));
+  EXPECT_FALSE(adm_->IsInterrupted());
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, InterruptionRecoveryManualHoldsEvenWhenShouldResumeTrue) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  ASSERT_EQ(adm_->SetInterruptionRecoveryPolicy(
+                AudioDeviceModule::InterruptionRecoveryPolicy::kManual),
+            0);
+  observer_.SetRecordSessionEvents(true);
+
+  // Spurious interruption end while not interrupted must not tear down a running engine.
+  adm_->OnInterruptionEnd(true);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("InterruptionEnded(1)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+
+  adm_->OnInterruptionBegin(0);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("InterruptionBegan", "DidStop(1,0)"));
+  EXPECT_TRUE(adm_->IsInterrupted());
+
+  adm_->OnInterruptionEnd(true);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("InterruptionEnded(1)", "DidDisable(0,0)", "WillRelease"));
+  EXPECT_FALSE(adm_->IsInterrupted());
+  EXPECT_FALSE(adm_->Playing());
+  EXPECT_FALSE(adm_->IsEngineRunning());
+
+  // Dropping demand clears the hold cleanly.
+  EXPECT_EQ(adm_->StopPlayout(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  ASSERT_EQ(adm_->InitPlayout(), 0);
+  ASSERT_EQ(adm_->StartPlayout(), 0);
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
 }
 
 }  // namespace

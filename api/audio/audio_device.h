@@ -77,6 +77,19 @@ class AudioDeviceModule : public RefCountInterface {
     kManual = 1,
   };
 
+  // Recovery policy when an iOS audio session interruption ends.
+  // Keep numeric values in sync with RTCAudioInterruptionRecoveryPolicy.
+  enum class InterruptionRecoveryPolicy {
+    // Always attempt to resume automatically on interruption end.
+    kAutomatic = 0,
+    // Resume automatically when the OS passes shouldResume = true; otherwise
+    // tear down and defer rebuilding until RecoverAudioEngine() succeeds.
+    kAutomaticWhenShouldResume = 1,
+    // Always tear down on interruption end and defer rebuilding until
+    // RecoverAudioEngine() succeeds or all demand is cleared.
+    kManual = 2,
+  };
+
   // Keep numeric values in sync with the Java and ObjC API enums because
   // diagnostics pass these values across language boundaries.
   enum class PlatformAudioProcessingTopology {
@@ -282,6 +295,8 @@ class AudioDeviceModule : public RefCountInterface {
   virtual int32_t GetPlayoutDevice() const { return -1; }
   virtual int32_t GetRecordingDevice() const { return -1; }
 
+  // Sets and returns the recovery policy for iOS media services resets.
+  // Returns 0 on success or -1 if unsupported by the ADM.
   virtual int32_t SetMediaServicesResetRecoveryPolicy(
       MediaServicesResetRecoveryPolicy policy) {
     return -1;
@@ -289,6 +304,17 @@ class AudioDeviceModule : public RefCountInterface {
   virtual MediaServicesResetRecoveryPolicy GetMediaServicesResetRecoveryPolicy() const {
     return MediaServicesResetRecoveryPolicy::kAutomatic;
   }
+
+  // Sets and returns the recovery policy for iOS audio session interruptions.
+  // Returns 0 on success or -1 if unsupported by the ADM.
+  virtual int32_t SetInterruptionRecoveryPolicy(InterruptionRecoveryPolicy policy) { return -1; }
+  virtual InterruptionRecoveryPolicy GetInterruptionRecoveryPolicy() const {
+    return InterruptionRecoveryPolicy::kAutomatic;
+  }
+
+  // Rebuilds an audio engine deferred by a manual reset or held interruption
+  // policy. Safe to call idempotently when no recovery is pending; returns 0
+  // on success or non-zero error code on failure.
   virtual int32_t RecoverAudioEngine() { return -1; }
 
  protected:
