@@ -56,6 +56,8 @@ class RecordingObserver : public AudioDeviceObserver {
 
   int nil_engine_calls() const { return nil_engine_calls_; }
 
+  void SetRecordSessionEvents(bool record) { record_session_events_ = record; }
+
   int32_t OnEngineDidCreate(AVAudioEngine* engine) override {
     return Record("DidCreate", engine);
   }
@@ -86,6 +88,11 @@ class RecordingObserver : public AudioDeviceObserver {
                                    AVAudioFormat* format, NSDictionary* context) override {
     return Record("WillConnectInput", engine);
   }
+  void OnAudioSessionMediaServicesReset() override {
+    if (record_session_events_) {
+      calls_.push_back("MediaServicesReset");
+    }
+  }
 
  private:
   static std::string Name(const char* hook, bool playout, bool recording) {
@@ -112,6 +119,7 @@ class RecordingObserver : public AudioDeviceObserver {
   std::vector<std::string> calls_;
   std::map<std::string, bool> fail_once_;
   int nil_engine_calls_ = 0;
+  bool record_session_events_ = false;
 };
 
 // Keep permission tests independent of the host's privacy settings. Tests
@@ -710,5 +718,129 @@ TEST_F(AudioEngineDeviceTest, FailedSwitchFromIdleDoesNotCommitNewDemand) {
   EXPECT_FALSE(State().output_enabled);
   EXPECT_EQ(State().render_mode, AudioEngineDevice::RenderMode::Device);
 }
+
+TEST_F(AudioEngineDeviceTest, MediaServicesResetAutomaticRebuildsAndNotifiesObserverBeforeTeardown) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  EXPECT_EQ(adm_->GetMediaServicesResetRecoveryPolicy(),
+            AudioDeviceModule::MediaServicesResetRecoveryPolicy::kAutomatic);
+  observer_.SetRecordSessionEvents(true);
+  adm_->OnMediaServicesReset();
+  ProcessPendingTasks();
+
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("MediaServicesReset", "DidStop(0,0)", "DidDisable(0,0)", "WillRelease",
+                          "DidCreate", "WillEnable(1,0)", "WillConnectOutput", "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+}
+
+TEST_F(AudioEngineDeviceTest, MediaServicesResetAutomaticUsesSingleStartAttempt) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  FailEngineStartOnce();
+  adm_->OnMediaServicesReset();
+  ProcessPendingTasks();
+
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidStop(0,0)", "DidDisable(0,0)", "WillRelease", "DidCreate",
+                          "WillEnable(1,0)", "WillConnectOutput", "WillStart(1,0)",
+                          "DidDisable(0,0)", "WillRelease"));
+  EXPECT_FALSE(adm_->Playing());
+  EXPECT_FALSE(adm_->IsEngineRunning());
+
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidCreate", "WillEnable(1,0)", "WillConnectOutput", "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, MediaServicesResetManualDefersRebuildUntilRecoverAudioEngine) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  ASSERT_EQ(adm_->SetMediaServicesResetRecoveryPolicy(
+                AudioDeviceModule::MediaServicesResetRecoveryPolicy::kManual),
+            0);
+  EXPECT_EQ(adm_->GetMediaServicesResetRecoveryPolicy(),
+            AudioDeviceModule::MediaServicesResetRecoveryPolicy::kManual);
+  observer_.SetRecordSessionEvents(true);
+
+  adm_->OnMediaServicesReset();
+  ProcessPendingTasks();
+
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("MediaServicesReset", "DidStop(0,0)", "DidDisable(0,0)", "WillRelease"));
+  EXPECT_FALSE(adm_->Playing());
+  EXPECT_FALSE(adm_->PlayoutIsInitialized());
+  EXPECT_FALSE(adm_->IsEngineRunning());
+
+  // Other state transitions do not rebuild while manual reset recovery is pending.
+  EXPECT_EQ(adm_->StartPlayout(), 0);
+  adm_->OnInterruptionEnd(true);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+  EXPECT_FALSE(adm_->IsEngineRunning());
+
+  // Failed RecoverAudioEngine under manual policy keeps reset_pending_ set.
+  FailEngineStartOnce();
+  EXPECT_EQ(adm_->RecoverAudioEngine(), kAudioEnginePlayoutStartError);
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidCreate", "WillEnable(1,0)", "WillConnectOutput", "WillStart(1,0)",
+                          "DidDisable(0,0)", "WillRelease"));
+  EXPECT_EQ(adm_->StartPlayout(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  // Successful RecoverAudioEngine rebuilds and clears reset_pending_.
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidCreate", "WillEnable(1,0)", "WillConnectOutput", "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+
+  // Calling RecoverAudioEngine again is idempotent.
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+}
+
+TEST_F(AudioEngineDeviceTest, MediaServicesResetManualClearedWhenDemandDrops) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  ASSERT_EQ(adm_->SetMediaServicesResetRecoveryPolicy(
+                AudioDeviceModule::MediaServicesResetRecoveryPolicy::kManual),
+            0);
+  adm_->OnMediaServicesReset();
+  ProcessPendingTasks();
+  observer_.TakeCalls();
+
+  // Stopping playout drops demand and clears pending reset state.
+  EXPECT_EQ(adm_->StopPlayout(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  // Subsequent playout starts normally.
+  ASSERT_EQ(adm_->InitPlayout(), 0);
+  ASSERT_EQ(adm_->StartPlayout(), 0);
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, MediaServicesResetWhileIdleNotifiesObserverWithoutRebuild) {
+  observer_.SetRecordSessionEvents(true);
+  adm_->OnMediaServicesReset();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("MediaServicesReset"));
+  EXPECT_FALSE(adm_->IsEngineRunning());
+  EXPECT_EQ(adm_->RecoverAudioEngine(), 0);
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+}
+
 }  // namespace
 }  // namespace webrtc

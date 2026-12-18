@@ -65,6 +65,18 @@ class AudioDeviceModule : public RefCountInterface {
     kEnded,
   };
 
+  // Recovery policy when iOS resets media services
+  // (AVAudioSessionMediaServicesWereResetNotification).
+  // Keep numeric values in sync with RTCAudioMediaServicesResetRecoveryPolicy.
+  enum class MediaServicesResetRecoveryPolicy {
+    // Notify observer, tear down the dead engine, and immediately attempt a
+    // single-shot rebuild if demand exists.
+    kAutomatic = 0,
+    // Notify observer, tear down the dead engine, and defer rebuilding until
+    // RecoverAudioEngine() succeeds or all demand is cleared.
+    kManual = 1,
+  };
+
   // Keep numeric values in sync with the Java and ObjC API enums because
   // diagnostics pass these values across language boundaries.
   enum class PlatformAudioProcessingTopology {
@@ -269,6 +281,15 @@ class AudioDeviceModule : public RefCountInterface {
   virtual int32_t SetObserver(AudioDeviceObserver* observer) { return -1; }
   virtual int32_t GetPlayoutDevice() const { return -1; }
   virtual int32_t GetRecordingDevice() const { return -1; }
+
+  virtual int32_t SetMediaServicesResetRecoveryPolicy(
+      MediaServicesResetRecoveryPolicy policy) {
+    return -1;
+  }
+  virtual MediaServicesResetRecoveryPolicy GetMediaServicesResetRecoveryPolicy() const {
+    return MediaServicesResetRecoveryPolicy::kAutomatic;
+  }
+  virtual int32_t RecoverAudioEngine() { return -1; }
 
  protected:
   ~AudioDeviceModule() override {}

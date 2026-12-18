@@ -49,6 +49,13 @@ typedef NS_ENUM(NSInteger, RTC_OBJC_TYPE(RTCAudioDuckingLevel)) {
   RTC_OBJC_TYPE(RTCAudioDuckingLevelMax) = 3,
 };
 
+// Recovery policy when iOS resets media services (AVAudioSessionMediaServicesWereResetNotification).
+// Values must match webrtc::AudioDeviceModule::MediaServicesResetRecoveryPolicy.
+typedef NS_ENUM(NSInteger, RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicy)) {
+  RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicyAutomatic) = 0,
+  RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicyManual) = 1,
+};
+
 typedef struct {
   BOOL outputEnabled;
   BOOL outputRunning;
@@ -299,21 +306,12 @@ RTC_OBJC_EXPORT @protocol RTC_OBJC_TYPE
 //     tries to reactivate the session if its activation count is positive
 //     and otherwise leaves activation alone. It reports the reset even if
 //     activation fails. It does not restore the configuration.
-//   - The module does not react to the reset. Its state still says the engine
-//     is running as before, so audio stays dead until something rebuilds the
-//     engine.
-//   - Nothing else rebuilds it. The system posts no engine configuration
-//     change for the reset, and the interruption end RTCAudioSession sends
-//     when the app becomes active does not restart it, because the module
-//     still believes the engine is running.
+//   - With the default automatic recovery policy, the module tears down the dead
+//     engine and attempts a single-shot rebuild if demand exists. With the
+//     manual policy, it tears down the dead engine and waits until
+//     `recoverAudioEngine` is called after the session is configured/activated.
 //   - An app in the background whose audio died is usually suspended, so it
 //     receives the reset only after it returns to the foreground.
-//
-// To recover, configure and activate the audio session again, then rebuild the
-// engine, for example by setting engine availability off and back on, which
-// releases the engine and creates a new one. Do this off the worker thread.
-// There is no separate method for the media services being lost, because the
-// reset always follows.
 - (void)audioDeviceModuleMediaServicesWereReset:
     (RTC_OBJC_TYPE(RTCAudioDeviceModule) *)audioDeviceModule
     NS_SWIFT_NAME(audioDeviceModuleMediaServicesWereReset(_:));
@@ -408,6 +406,15 @@ RTC_OBJC_EXPORT
 @property(nonatomic, assign, getter=isVoiceProcessingAGCEnabled) BOOL voiceProcessingAGCEnabled;
 
 @property(nonatomic, readonly) RTC_OBJC_TYPE(RTCAudioEngineAvailability) engineAvailability;
+
+/// Recovery policy when iOS resets media services. Defaults to automatic.
+@property(nonatomic, assign) RTC_OBJC_TYPE(RTCAudioMediaServicesResetRecoveryPolicy)
+    mediaServicesResetRecoveryPolicy;
+
+/// Rebuilds a torn-down audio engine after a media-services reset when manual
+/// recovery deferred automatic rebuilding. Safe to call idempotently when no
+/// recovery is pending.
+- (NSInteger)recoverAudioEngine;
 
 /// Diagnostic snapshot of platform audio processing state. Requested values are
 /// the last state requested from the ADM. Active values are live OS readback
