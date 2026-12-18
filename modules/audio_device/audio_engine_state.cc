@@ -33,7 +33,8 @@ bool EngineState::operator==(const EngineState& rhs) const {
          advanced_ducking == rhs.advanced_ducking && ducking_level == rhs.ducking_level &&
          output_device_id == rhs.output_device_id && input_device_id == rhs.input_device_id &&
          default_output_device_update_count == rhs.default_output_device_update_count &&
-         default_input_device_update_count == rhs.default_input_device_update_count;
+         default_input_device_update_count == rhs.default_input_device_update_count &&
+         route_recreate_count == rhs.route_recreate_count;
 }
 
 bool EngineState::IsOutputEnabled() const {
@@ -102,7 +103,7 @@ bool EngineStateUpdate::IsEngineRecreateRequired() const {
   // a clean audio hardware state.
   bool voice_processing = DidUpdateVoiceProcessingEnabled();
 
-  return device || default_device || special_case || voice_processing;
+  return device || default_device || special_case || voice_processing || DidRequestRouteRecreate();
 }
 
 TransitionPlan PlanDeviceTransition(const EngineStateUpdate& update) {

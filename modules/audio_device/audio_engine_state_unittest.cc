@@ -228,6 +228,7 @@ TEST(AudioEngineStateTest, EqualityCoversEveryField) {
       [](EngineState& s) { s.input_device_id = 42; },
       [](EngineState& s) { s.default_output_device_update_count++; },
       [](EngineState& s) { s.default_input_device_update_count++; },
+      [](EngineState& s) { s.route_recreate_count++; },
   };
   for (size_t i = 0; i < edits.size(); ++i) {
     SCOPED_TRACE(i);
@@ -710,6 +711,35 @@ TEST(AudioEngineStateTest, RebuildToAnotherDeviceStartsFromNothing) {
   EXPECT_FALSE(plan.stop_engine);
   EXPECT_TRUE(plan.create_engine);
   EXPECT_TRUE(plan.will_enable);
+}
+
+TEST(AudioEngineStateTest, RouteRecreateCountRecreatesWithoutCyclingEnable) {
+  EngineState prev = PlayingAndRecording();
+  EngineState next = prev;
+  next.route_recreate_count++;
+
+  TransitionPlan plan = PlanDeviceTransition({prev, next});
+  EXPECT_TRUE(plan.stop_engine);
+  EXPECT_TRUE(plan.release_engine);
+  EXPECT_TRUE(plan.recreate_engine);
+  EXPECT_TRUE(plan.create_engine);
+  EXPECT_FALSE(plan.will_enable);
+  EXPECT_FALSE(plan.did_disable);
+  EXPECT_FALSE(plan.final_release);
+  EXPECT_TRUE(plan.configure_voice_processing);
+  EXPECT_TRUE(plan.enable_output);
+  EXPECT_TRUE(plan.enable_input);
+  EXPECT_TRUE(plan.start_engine);
+
+  EngineState persistent_prev = Playing();
+  persistent_prev.input_enabled_persistent_mode = true;
+  EngineState persistent_next = persistent_prev;
+  persistent_next.route_recreate_count++;
+  TransitionPlan persistent_plan = PlanDeviceTransition({persistent_prev, persistent_next});
+  EXPECT_TRUE(persistent_plan.recreate_engine);
+  EXPECT_FALSE(persistent_plan.did_disable);
+  EXPECT_TRUE(persistent_plan.enable_input);
+  EXPECT_TRUE(persistent_plan.configure_voice_processing);
 }
 
 }  // namespace

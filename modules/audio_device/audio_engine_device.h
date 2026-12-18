@@ -338,9 +338,6 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   // the buffer-start steps that use it have different conditions.
   void EnsureFineAudioBuffer();
 
-  // AudioEngine observer methods. May be called from any thread.
-  void ReconfigureEngine();
-
   // Device engine I/O node accessors. Must be called on `thread_`. The ones
   // taking the in-flight transition assert that the matching side is, or is
   // being, enabled. -[AVAudioEngine inputNode] instantiates the input audio
@@ -377,7 +374,20 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   std::vector<std::string> input_device_labels_;
 #endif
 
+ protected:
+  // Handles AVAudioEngineConfigurationChangeNotification on any thread,
+  // coalescing rapid bursts and recreating a stopped device engine in a single
+  // transition.
+  void OnEngineConfigurationChange(AVAudioEngine* engine);
+
+  AVAudioEngine* engine_device_for_testing() const {
+    RTC_DCHECK_RUN_ON(thread_);
+    return engine_device_;
+  }
+
   virtual bool IsMicrophonePermissionAuthorized();
+
+ private:
 
 #if !TARGET_OS_OSX
   bool IsAudioSessionCategoryValid(NSString* category, bool is_input_enabled,
@@ -443,6 +453,7 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   AVAudioPCMBuffer* converter_buffer_;
 
   void* configuration_observer_ RTC_GUARDED_BY(thread_) = nullptr;
+  std::atomic<bool> config_change_pending_{false};
 
   std::function<int32_t(FaultPoint)> fault_injector_ RTC_GUARDED_BY(thread_);
 };

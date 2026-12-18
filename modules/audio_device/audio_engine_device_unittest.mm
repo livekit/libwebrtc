@@ -139,6 +139,16 @@ class TestAudioEngineDevice : public AudioEngineDevice {
   using AudioEngineDevice::AudioEngineDevice;
   bool microphone_authorized = false;
 
+  void StopEngineForConfigurationChangeTest() {
+    [engine_device_for_testing() stop];
+  }
+
+  void TriggerConfigurationChange(AVAudioEngine* engine) {
+    OnEngineConfigurationChange(engine);
+  }
+
+  AVAudioEngine* EngineDevice() const { return engine_device_for_testing(); }
+
  private:
   bool IsMicrophonePermissionAuthorized() override { return microphone_authorized; }
 };
@@ -956,6 +966,86 @@ TEST_F(AudioEngineDeviceTest, InterruptionRecoveryManualHoldsEvenWhenShouldResum
 
   ASSERT_EQ(adm_->InitPlayout(), 0);
   ASSERT_EQ(adm_->StartPlayout(), 0);
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, ConfigurationChangeRecreatesStoppedEngineWithoutCyclingSession) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  adm_->StopEngineForConfigurationChangeTest();
+  ASSERT_FALSE(adm_->IsEngineRunning());
+
+  adm_->TriggerConfigurationChange(adm_->EngineDevice());
+  ProcessPendingTasks();
+
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidStop(1,0)", "WillRelease", "DidCreate", "WillConnectOutput",
+                          "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, ConfigurationChangeCoalescesAndIgnoresStaleRunningOrInterrupted) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  // Ignored while the live engine is still running.
+  adm_->TriggerConfigurationChange(adm_->EngineDevice());
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  // Stop the engine, then ignore a stale/unrelated engine notification.
+  adm_->StopEngineForConfigurationChangeTest();
+  AVAudioEngine* unrelated_engine = [[AVAudioEngine alloc] init];
+  adm_->TriggerConfigurationChange(unrelated_engine);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  // Rapid notifications for the live engine coalesce into a single recreate.
+  AVAudioEngine* live_engine = adm_->EngineDevice();
+  adm_->TriggerConfigurationChange(live_engine);
+  adm_->TriggerConfigurationChange(live_engine);
+  adm_->TriggerConfigurationChange(live_engine);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidStop(1,0)", "WillRelease", "DidCreate", "WillConnectOutput",
+                          "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->IsEngineRunning());
+
+  // Ignored during an interruption.
+  adm_->OnInterruptionBegin(0);
+  ProcessPendingTasks();
+  observer_.TakeCalls();
+  adm_->TriggerConfigurationChange(adm_->EngineDevice());
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  adm_->OnInterruptionEnd(true);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("WillStart(1,0)"));
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, ConfigurationChangePreservesPersistentRecordingMode) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  auto state = State();
+  state.input_available = false;
+  state.input_enabled_persistent_mode = true;
+  ASSERT_EQ(adm_->SetEngineState(state), 0);
+  observer_.TakeCalls();
+
+  adm_->StopEngineForConfigurationChangeTest();
+  adm_->TriggerConfigurationChange(adm_->EngineDevice());
+  ProcessPendingTasks();
+
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidStop(1,0)", "WillRelease", "DidCreate", "WillConnectOutput",
+                          "WillStart(1,0)"));
+  EXPECT_TRUE(State().input_enabled_persistent_mode);
   EXPECT_TRUE(adm_->Playing());
   EXPECT_TRUE(adm_->IsEngineRunning());
 }

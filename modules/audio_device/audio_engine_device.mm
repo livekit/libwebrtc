@@ -1895,44 +1895,47 @@ void AudioEngineDevice::TearDownAfterFailedTransition(bool observer_enabled, boo
   }
 }
 
-void AudioEngineDevice::ReconfigureEngine() {
-  LOGI() << "ReconfigureEngine";
+void AudioEngineDevice::OnEngineConfigurationChange(AVAudioEngine* engine) {
+  LOGI() << "OnEngineConfigurationChange";
+  RTC_DCHECK(thread_);
 
-  // TODO: More optimizations
-  // We only need to re-attach the input / output nodes with updated sample rate etc.
+  // Coalesce burst notifications across threads before hopping onto `thread_`.
+  if (config_change_pending_.exchange(true)) {
+    LOGV() << "OnEngineConfigurationChange: coalesced pending config change";
+    return;
+  }
 
-  thread_->PostTask(SafeTask(safety_, [this] {
+  const uintptr_t notified_engine_addr = reinterpret_cast<uintptr_t>(engine);
+  thread_->PostTask(SafeTask(safety_, [this, notified_engine_addr] {
     RTC_DCHECK_RUN_ON(thread_);
+    config_change_pending_.store(false);
 
-    EngineState current_state = this->engine_state_;
-
-    // Re-configure is only for device mode
-    if (current_state.render_mode != RenderMode::Device) return;
-
-    EngineState shutdown_state = this->engine_state_;
-    shutdown_state.input_enabled = false;
-    shutdown_state.input_running = false;
-    shutdown_state.output_enabled = false;
-    shutdown_state.output_running = false;
-
-    int32_t shutdown_result =
-        this->ModifyEngineState([shutdown_state](EngineState state) -> EngineState {
-          return shutdown_state;  // Shutdown engine
-        });
-
-    if (shutdown_result != 0) {
-      LOGE() << "ReconfigureEngine: Failed to shutdown engine, error: " << shutdown_result;
+    if (engine_state_.render_mode != RenderMode::Device || engine_device_ == nil) {
+      LOGV() << "OnEngineConfigurationChange: skipping without active device engine";
+      return;
+    }
+    if (notified_engine_addr != 0 &&
+        notified_engine_addr != reinterpret_cast<uintptr_t>(engine_device_)) {
+      LOGV() << "OnEngineConfigurationChange: ignoring stale engine notification";
+      return;
+    }
+    if (!engine_state_.IsAnyEnabled() || engine_state_.is_interrupted || needs_rebuild_ ||
+        reset_pending_ || interruption_recovery_pending_) {
+      LOGV() << "OnEngineConfigurationChange: skipping while inactive or recovery pending";
+      return;
+    }
+    if (engine_device_.running) {
+      LOGV() << "OnEngineConfigurationChange: engine still running, skipping recreate";
       return;
     }
 
-    int32_t recover_result =
-        this->ModifyEngineState([current_state](EngineState state) -> EngineState {
-          return current_state;  // Recover engine state
-        });
-
-    if (recover_result != 0) {
-      LOGE() << "ReconfigureEngine: Failed to recover engine state, error: " << recover_result;
-      // We're in a bad state now, could consider more recovery options here
+    LOGI() << "OnEngineConfigurationChange: recreating stopped device engine";
+    const int32_t result = ModifyEngineState([](EngineState state) -> EngineState {
+      state.route_recreate_count++;
+      return state;
+    });
+    if (result != 0) {
+      LOGE() << "OnEngineConfigurationChange: recreate failed, error: " << result;
     }
   }));
 }
@@ -3409,12 +3412,11 @@ int32_t AudioEngineDevice::ApplyDeviceEngineState(EngineStateUpdate state, bool*
                         object:engine_device_
                          queue:nil
                     usingBlock:^(NSNotification* notification) {
-                      LOGI() << "AVAudioEngineConfigurationChangeNotification engineIsRunning: "
-                             << engine_device_.running;
-                      // Only re-configure if engine stopped.
-                      if (!engine_device_.running) {
-                        ReconfigureEngine();
-                      }
+                      AVAudioEngine* notified_engine =
+                          [notification.object isKindOfClass:[AVAudioEngine class]]
+                              ? static_cast<AVAudioEngine*>(notification.object)
+                              : nil;
+                      OnEngineConfigurationChange(notified_engine);
                     }];
 
         rollback_actions.push_back([this]() {

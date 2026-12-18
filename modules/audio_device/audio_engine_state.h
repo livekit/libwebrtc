@@ -88,6 +88,8 @@ struct EngineState {
 
   uint32_t default_output_device_update_count = 0;  // Track default switch count
   uint32_t default_input_device_update_count = 0;
+  // Incremented on active route or engine configuration changes to force a single-transition recreate.
+  uint32_t route_recreate_count = 0;
 
   bool operator==(const EngineState& rhs) const;
   bool operator!=(const EngineState& rhs) const { return !(*this == rhs); }
@@ -172,6 +174,11 @@ struct EngineStateUpdate {
 
   bool DidUpdateDefaultInputDevice() const {
     return prev.default_input_device_update_count != next.default_input_device_update_count;
+  }
+
+  // Returns true when an active route or engine configuration change requested a recreate.
+  bool DidRequestRouteRecreate() const {
+    return prev.route_recreate_count != next.route_recreate_count;
   }
 
   bool DidUpdateMuteMode() const { return prev.mute_mode != next.mute_mode; }
