@@ -589,3 +589,488 @@ static NSNotification *InterruptionNotification(AVAudioSessionInterruptionType t
 }
 
 @end
+
+@interface RTC_OBJC_TYPE (RTCAudioSession)
+(MediaServicesTesting)
+- (void)handleMediaServicesWereLost:(NSNotification *)notification;
+- (void)handleMediaServicesWereReset:(NSNotification *)notification;
+- (void)updateAudioSessionAfterEvent;
+@end
+
+@interface MediaServicesAudioSession : MockAVAudioSession
+@property(nonatomic, readonly) BOOL active;
+@property(nonatomic, readonly) NSUInteger activationAttempts;
+@property(nonatomic, readonly) NSUInteger deactivationAttempts;
+@property(nonatomic, readonly) AVAudioSessionSetActiveOptions deactivationOptions;
+@property(nonatomic, copy) BOOL (^activate)(void);
+@property(nonatomic, copy) void (^didDeactivate)(void);
+@end
+
+@implementation MediaServicesAudioSession
+@synthesize active = _active;
+@synthesize activationAttempts = _activationAttempts;
+@synthesize deactivationAttempts = _deactivationAttempts;
+@synthesize deactivationOptions = _deactivationOptions;
+@synthesize activate = _activate;
+@synthesize didDeactivate = _didDeactivate;
+
+- (BOOL)setActive:(BOOL)active
+      withOptions:(AVAudioSessionSetActiveOptions)options
+            error:(NSError **)outError {
+  if (!active) {
+    ++_deactivationAttempts;
+    _deactivationOptions = options;
+    if (_didDeactivate) _didDeactivate();
+    _active = NO;
+    return YES;
+  }
+  ++_activationAttempts;
+  if (!_activate || _activate()) {
+    _active = YES;
+    return YES;
+  }
+  if (outError) {
+    *outError =
+        [NSError errorWithDomain:@"AVAudioSession"
+                            code:AVAudioSessionErrorCodeCannotStartPlaying
+                        userInfo:nil];
+  }
+  return NO;
+}
+@end
+
+@interface RTCAudioSessionMediaServicesTest
+    : XCTestCase <RTC_OBJC_TYPE (RTCAudioSessionDelegate)>
+@end
+
+@implementation RTCAudioSessionMediaServicesTest {
+  MediaServicesAudioSession *_avSession;
+  RTC_OBJC_TYPE(RTCAudioSession) *_session;
+  NSNumber *_activeAtLoss;
+  NSNumber *_activeAtReset;
+  BOOL _resetOnRelease;
+  NSMutableArray<NSNumber *> *_observedStates;
+}
+
+- (BOOL)setActive:(BOOL)active {
+  [_session lockForConfiguration];
+  BOOL success = [_session setActive:active error:nil];
+  [_session unlockForConfiguration];
+  return success;
+}
+
+- (void)setUp {
+  [super setUp];
+  _avSession = [[MediaServicesAudioSession alloc] init];
+  _session = [[RTC_OBJC_TYPE(RTCAudioSession) alloc]
+      initWithAudioSession:_avSession];
+  [_session addDelegate:self];
+  // Exercise the public API so both the count and the cached state are set.
+  XCTAssertTrue([self setActive:YES]);
+  XCTAssertTrue(_session.isActive);
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertEqual(_avSession.activationAttempts, 1u);
+}
+
+- (void)tearDown {
+  [_session removeDelegate:self];
+  _avSession.activate = nil;
+  _avSession.didDeactivate = nil;
+  for (int i = _session.activationCount; i > 0; --i) {
+    [self setActive:NO];
+  }
+  _session = nil;
+  _avSession = nil;
+  [super tearDown];
+}
+
+- (void)audioSessionMediaServerTerminated:
+    (RTC_OBJC_TYPE(RTCAudioSession) *)session {
+  _activeAtLoss = @(session.isActive);
+}
+
+- (void)audioSessionMediaServerReset:(RTC_OBJC_TYPE(RTCAudioSession) *)session {
+  _activeAtReset = @(session.isActive);
+}
+
+- (void)loseMediaServices {
+  NSNotificationName name = AVAudioSessionMediaServicesWereLostNotification;
+  [_session handleMediaServicesWereLost:
+      [NSNotification notificationWithName:name object:_avSession]];
+}
+
+- (void)resetMediaServices {
+  NSNotificationName name = AVAudioSessionMediaServicesWereResetNotification;
+  [_session handleMediaServicesWereReset:
+      [NSNotification notificationWithName:name object:_avSession]];
+}
+
+- (void)testFailedActivationOnLossInvalidatesCachedState {
+  _avSession.activate = ^BOOL { return NO; };
+  [self loseMediaServices];
+  XCTAssertEqualObjects(_activeAtLoss, @NO);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertEqual(_avSession.activationAttempts, 2u);
+}
+
+- (void)testFailedResetWithoutLossAllowsRetry {
+  _avSession.activate = ^BOOL { return NO; };
+  [self resetMediaServices];
+  XCTAssertEqualObjects(_activeAtReset, @NO);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertEqual(_avSession.activationAttempts, 2u);
+
+  _avSession.activate = nil;
+  XCTAssertTrue([self setActive:YES]);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+  XCTAssertTrue(_session.isActive);
+  XCTAssertEqual(_session.activationCount, 2);
+}
+
+- (void)testFailedRetryAfterLossAndResetDoesNotAcquireAnActivation {
+  _avSession.activate = ^BOOL { return NO; };
+  [self loseMediaServices];
+  [self resetMediaServices];
+  XCTAssertFalse([self setActive:YES]);
+  XCTAssertEqual(_avSession.activationAttempts, 4u);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertEqual(_session.activationCount, 1);
+}
+
+- (void)testSuccessfulResetAfterLossRestoresActiveStateBeforeNotification {
+  _avSession.activate = ^BOOL { return NO; };
+  [self loseMediaServices];
+  _avSession.activate = nil;
+  [self resetMediaServices];
+  XCTAssertEqualObjects(_activeAtReset, @YES);
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertTrue(_session.isActive);
+  XCTAssertTrue([self setActive:YES]);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+  XCTAssertEqual(_session.activationCount, 2);
+}
+
+- (void)testExternalActivationDuringFailedResetWins {
+  // Simulate an activation arriving while the system call is in flight.
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  _avSession.activate = ^BOOL {
+    [session audioSessionDidActivate:session.session];
+    return NO;
+  };
+  [self resetMediaServices];
+  XCTAssertEqualObjects(_activeAtReset, @YES);
+  XCTAssertTrue(_session.isActive);
+  XCTAssertEqual(_session.activationCount, 2);
+  XCTAssertEqual(_avSession.activationAttempts, 2u);
+  [session audioSessionDidDeactivate:session.session];
+  XCTAssertEqual(_session.activationCount, 1);
+}
+
+// Have the owner release on a worker before the system call returns.
+// A notification handler must not hold the configuration lock here.
+- (void)releaseDuringResetWithResult:(BOOL)result {
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  __block BOOL released = NO;
+  __block BOOL completed = NO;
+  _avSession.activate = ^BOOL {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+      [session lockForConfiguration];
+      released = [session setActive:NO error:nil];
+      [session unlockForConfiguration];
+      dispatch_semaphore_signal(done);
+    });
+    long timeout = dispatch_semaphore_wait(
+        done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+    completed = timeout == 0;
+    return completed && result;
+  };
+  [self resetMediaServices];
+  _avSession.activate = nil;
+  XCTAssertTrue(completed && released);
+}
+
+- (void)testLastReleaseDuringSuccessfulResetDeactivatesOnce {
+  [self releaseDuringResetWithResult:YES];
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertEqualObjects(_activeAtReset, @NO);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertEqual(_avSession.deactivationAttempts, 1u);
+  XCTAssertEqual(_avSession.deactivationOptions,
+                 AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation);
+  XCTAssertTrue([self setActive:YES]);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+}
+
+- (void)testLastReleaseDuringResetAfterFailedLoss {
+  _avSession.activate = ^BOOL { return NO; };
+  [self loseMediaServices];
+  XCTAssertFalse(_session.isActive);
+  [self releaseDuringResetWithResult:YES];
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertEqualObjects(_activeAtReset, @NO);
+  XCTAssertEqual(_avSession.deactivationAttempts, 1u);
+}
+
+- (void)testLastReleaseDuringFailedResetDoesNotDeactivate {
+  [self releaseDuringResetWithResult:NO];
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertEqualObjects(_activeAtReset, @NO);
+  XCTAssertEqual(_avSession.deactivationAttempts, 0u);
+}
+
+- (void)testCleanupDoesNotWaitForConfigurationOnNotificationThread {
+  XCTestExpectation *done = [self expectationWithDescription:@"release"];
+  _avSession.didDeactivate = ^{ [done fulfill]; };
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  _avSession.activate = ^BOOL {
+    [session setActive:NO error:nil];
+    return YES;
+  };
+  // Simulate a reset delivered inside an existing configuration scope.
+  [session lockForConfiguration];
+  [self resetMediaServices];
+  [session unlockForConfiguration];
+  [self waitForExpectationsWithTimeout:3 handler:nil];
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertEqual(_avSession.deactivationAttempts, 1u);
+}
+
+- (void)testAsyncCleanupSkippedAfterExplicitReacquireAndRelease {
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  _avSession.activate = ^BOOL {
+    [session setActive:NO error:nil];
+    return YES;
+  };
+  [session lockForConfiguration];
+  [self resetMediaServices];
+  _avSession.activate = nil;
+  // A new explicit activation and release before unlock supersede the queued cleanup.
+  XCTAssertTrue([session setActive:YES error:nil]);
+  XCTAssertTrue([session setActive:NO error:nil]);
+  XCTAssertEqual(_avSession.deactivationAttempts, 1u);
+  [session unlockForConfiguration];
+
+  XCTestExpectation *settled = [self expectationWithDescription:@"settled"];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC),
+                 dispatch_get_main_queue(),
+                 ^{
+                   [session lockForConfiguration];
+                   [session unlockForConfiguration];
+                   [settled fulfill];
+                 });
+  [self waitForExpectationsWithTimeout:3 handler:nil];
+  XCTAssertEqual(_avSession.deactivationAttempts, 1u);
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertFalse(_avSession.active);
+}
+
+- (void)testNonFinalReleaseDuringResetKeepsRemainingActivation {
+  XCTAssertTrue([self setActive:YES]);
+  [self releaseDuringResetWithResult:YES];
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertEqualObjects(_activeAtReset, @YES);
+  XCTAssertEqual(_avSession.deactivationAttempts, 0u);
+}
+
+- (void)testExternalDeactivationDuringSuccessfulResetWins {
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  XCTAssertTrue([self setActive:NO]);
+  [session audioSessionDidActivate:session.session];
+  _avSession.activate = ^BOOL {
+    [session audioSessionDidDeactivate:session.session];
+    return YES;
+  };
+  [self resetMediaServices];
+  _avSession.activate = nil;
+  XCTAssertEqualObjects(_activeAtReset, @NO);
+  XCTAssertEqual(_session.activationCount, 0);
+  // Only the explicit release above called the system.
+  XCTAssertEqual(_avSession.deactivationAttempts, 1u);
+  XCTAssertTrue([self setActive:YES]);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+}
+
+- (void)testExternalActivationAfterLastReleaseSupersedesCleanup {
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  _avSession.activate = ^BOOL {
+    [session lockForConfiguration];
+    [session setActive:NO error:nil];
+    [session unlockForConfiguration];
+    [session audioSessionDidActivate:session.session];
+    return YES;
+  };
+  [self resetMediaServices];
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertEqualObjects(_activeAtReset, @YES);
+  XCTAssertEqual(_avSession.deactivationAttempts, 0u);
+  [session audioSessionDidDeactivate:session.session];
+}
+
+- (void)audioSession:(RTC_OBJC_TYPE(RTCAudioSession) *)session
+        didSetActive:(BOOL)active {
+  if (!active && _resetOnRelease) [self resetMediaServices];
+}
+
+- (void)testResetDuringFinalReleaseNotificationSeesNoOwner {
+  _resetOnRelease = YES;
+  XCTAssertTrue([self setActive:NO]);
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertEqualObjects(_activeAtReset, @NO);
+  XCTAssertEqual(_avSession.activationAttempts, 1u);
+  XCTAssertFalse(_avSession.active);
+}
+
+- (void)testResetCompletesAfterReleaseReacquireAndRelease {
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  __block BOOL first = YES;
+  _avSession.activate = ^BOOL {
+    if (first) {
+      first = NO;
+      [session lockForConfiguration];
+      [session setActive:NO error:nil];
+      [session setActive:YES error:nil];
+      [session setActive:NO error:nil];
+      [session unlockForConfiguration];
+    }
+    return YES;
+  };
+  [self resetMediaServices];
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertFalse(_avSession.active);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+  XCTAssertEqual(_avSession.deactivationAttempts, 2u);
+}
+
+// Simulate an external owner arriving after cleanup checked the count but
+// before the system accepted deactivation.
+- (void)activateDuringCleanupWithRestoreResult:(BOOL)result {
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  __block BOOL first = YES;
+  _avSession.activate = ^BOOL {
+    if (!first) return result;
+    first = NO;
+    [session lockForConfiguration];
+    [session setActive:NO error:nil];
+    [session unlockForConfiguration];
+    return YES;
+  };
+  _avSession.didDeactivate = ^{
+    [session audioSessionDidActivate:session.session];
+  };
+  [self resetMediaServices];
+  _avSession.activate = nil;
+  _avSession.didDeactivate = nil;
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+  XCTAssertEqual(_avSession.deactivationAttempts, 1u);
+  XCTAssertEqual(_session.isActive, result);
+  XCTAssertEqual(_avSession.active, result);
+}
+
+- (void)testExternalActivationDuringCleanupIsRestored {
+  [self activateDuringCleanupWithRestoreResult:YES];
+  [_session audioSessionDidDeactivate:_session.session];
+}
+
+- (void)testFailedRestoreAllowsExplicitRetry {
+  [self activateDuringCleanupWithRestoreResult:NO];
+  XCTAssertTrue([self setActive:YES]);
+  XCTAssertEqual(_avSession.activationAttempts, 4u);
+  XCTAssertEqual(_session.activationCount, 2);
+  [_session audioSessionDidDeactivate:_session.session];
+}
+
+- (void)testFailedRestorePreservesNewerSuccessfulRecovery {
+  RTC_OBJC_TYPE(RTCAudioSession) *session = _session;
+  _avSession.didDeactivate = ^{
+    [session audioSessionDidActivate:session.session];
+  };
+  __block BOOL restoring = YES;
+  _avSession.activate = ^BOOL {
+    if (!restoring) return YES;
+    restoring = NO;
+    // An interruption ends before the failed restore returns.
+    [session updateAudioSessionAfterEvent];
+    return NO;
+  };
+  XCTAssertTrue([self setActive:NO]);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertTrue(_session.isActive);
+  XCTAssertTrue(_avSession.active);
+  [session audioSessionDidDeactivate:session.session];
+}
+
+- (void)activateDuringEvent:(void (^)(void))event {
+  XCTAssertTrue([self setActive:NO]);
+  _avSession.activate = ^BOOL {
+    event();
+    return YES;
+  };
+  XCTAssertTrue([self setActive:YES]);
+  _avSession.activate = nil;
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertTrue(_avSession.active);
+}
+
+- (void)testLossDuringExplicitActivationInvalidatesItsResult {
+  [self activateDuringEvent:^{
+    [self loseMediaServices];
+  }];
+  XCTAssertTrue([self setActive:YES]);
+  XCTAssertEqual(_avSession.activationAttempts, 3u);
+}
+
+- (void)testFinalReleaseAfterResetDuringExplicitActivation {
+  [self activateDuringEvent:^{
+    [self resetMediaServices];
+  }];
+  NSUInteger releases = _avSession.deactivationAttempts;
+  XCTAssertTrue([self setActive:NO]);
+  XCTAssertEqual(_avSession.deactivationAttempts, releases + 1);
+  XCTAssertEqual(_session.activationCount, 0);
+  XCTAssertFalse(_session.isActive);
+  XCTAssertFalse(_avSession.active);
+}
+
+- (void)testFailedRetryPreservesReleaseAfterLossDuringExplicitActivation {
+  [self activateDuringEvent:^{
+    [self loseMediaServices];
+  }];
+  _avSession.activate = ^BOOL {
+    return NO;
+  };
+  XCTAssertFalse([self setActive:YES]);
+  XCTAssertEqual(_session.activationCount, 1);
+  XCTAssertTrue([self setActive:NO]);
+  XCTAssertFalse(_avSession.active);
+  XCTAssertEqual(_session.activationCount, 0);
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+  [_observedStates addObject:change[NSKeyValueChangeNewKey]];
+}
+
+- (void)testActiveStateObserversSeeResetAndExternalChanges {
+  _observedStates = [NSMutableArray array];
+  [_session addObserver:self
+             forKeyPath:@"isActive"
+                options:NSKeyValueObservingOptionNew
+                context:nil];
+  [self resetMediaServices];
+  [_session audioSessionDidDeactivate:_session.session];
+  [_session audioSessionDidActivate:_session.session];
+  [_session removeObserver:self forKeyPath:@"isActive"];
+  XCTAssertEqualObjects(_observedStates, (@[ @NO, @YES, @NO, @YES ]));
+}
+@end

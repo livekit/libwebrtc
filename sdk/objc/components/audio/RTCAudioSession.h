@@ -156,8 +156,10 @@ RTC_OBJC_EXPORT
  */
 @property(nonatomic, readonly) AVAudioSession *session;
 
-/** Our best guess at whether the session is active based on results of calls to
- *  AVAudioSession.
+/** Our best estimate of whether the session is active. Media services loss
+ *  and reset invalidate this estimate without changing the activation count.
+ *  An activation that succeeds across an invalidation still requires a
+ *  matching release, even if this estimate remains NO.
  */
 @property(nonatomic, readonly) BOOL isActive;
 
