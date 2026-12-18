@@ -661,6 +661,62 @@ void AudioEngineDevice::OnInterruptionEnd(bool should_resume) {
 void AudioEngineDevice::OnValidRouteChange() {
   LOGI() << "OnValidRouteChange";
   RTC_DCHECK(thread_);
+
+  // Coalesce burst route-change notifications before hopping onto `thread_`.
+  if (route_change_pending_.exchange(true)) {
+    LOGV() << "OnValidRouteChange: coalesced pending route change";
+    return;
+  }
+
+  thread_->PostTask(SafeTask(safety_, [this] {
+    RTC_DCHECK_RUN_ON(thread_);
+    route_change_pending_.store(false);
+
+    if (engine_state_.render_mode != RenderMode::Device || engine_device_ == nil) {
+      LOGV() << "OnValidRouteChange: skipping without active device engine";
+      return;
+    }
+    if (!engine_state_.IsAnyEnabled() || engine_state_.is_interrupted || needs_rebuild_ ||
+        reset_pending_ || interruption_recovery_pending_) {
+      LOGV() << "OnValidRouteChange: skipping while inactive or recovery pending";
+      return;
+    }
+
+    const RouteFormatSnapshot current = QueryCurrentRouteFormatSnapshot();
+#if defined(WEBRTC_IOS)
+    if (current.output_port_type.empty() && current.input_port_type.empty()) {
+      LOGI() << "OnValidRouteChange: skipping transient empty iOS route";
+      return;
+    }
+#endif
+    if (connected_route_snapshot_.has_value() && *connected_route_snapshot_ == current) {
+      LOGI() << "OnValidRouteChange: route and format unchanged, skipping recreate";
+      return;
+    }
+
+    if (connected_route_snapshot_.has_value()) {
+      const RouteFormatSnapshot& prev = *connected_route_snapshot_;
+      LOGI() << "OnValidRouteChange: recreating engine due to route/format change"
+             << " sessionRate=" << prev.session_sample_rate << "->"
+             << current.session_sample_rate << " out=" << prev.output_sample_rate << "Hz/"
+             << prev.output_channel_count << "ch->" << current.output_sample_rate << "Hz/"
+             << current.output_channel_count << "ch in=" << prev.input_sample_rate << "Hz/"
+             << prev.input_channel_count << "ch->" << current.input_sample_rate << "Hz/"
+             << current.input_channel_count << "ch ports=" << prev.output_port_type << "/"
+             << prev.input_port_type << "->" << current.output_port_type << "/"
+             << current.input_port_type;
+    } else {
+      LOGI() << "OnValidRouteChange: recreating engine (no prior snapshot)";
+    }
+
+    const int32_t result = ModifyEngineState([](EngineState state) -> EngineState {
+      state.route_recreate_count++;
+      return state;
+    });
+    if (result != 0) {
+      LOGE() << "OnValidRouteChange: recreate failed, error: " << result;
+    }
+  }));
 }
 
 void AudioEngineDevice::OnCanPlayOrRecordChange(bool can_play_or_record) {
@@ -1822,6 +1878,8 @@ void AudioEngineDevice::TearDownAfterFailedTransition(bool observer_enabled, boo
   RTC_DCHECK_RUN_ON(thread_);
   LOGW() << "Tearing down the engine after a failed transition, the next request rebuilds it";
 
+  connected_route_snapshot_.reset();
+
   if (configuration_observer_ != nullptr) {
     NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
     [center removeObserver:(__bridge_transfer id)configuration_observer_
@@ -1893,6 +1951,46 @@ void AudioEngineDevice::TearDownAfterFailedTransition(bool observer_enabled, boo
     }
     engine_device_ = nil;
   }
+}
+
+AudioEngineDevice::RouteFormatSnapshot AudioEngineDevice::QueryCurrentRouteFormatSnapshot() const {
+  RTC_DCHECK_RUN_ON(thread_);
+  RouteFormatSnapshot snapshot;
+
+  if (engine_device_ != nil) {
+    if (engine_state_.IsOutputEnabled()) {
+      AVAudioFormat* out_format = [engine_device_.outputNode outputFormatForBus:0];
+      if (out_format != nil) {
+        snapshot.output_sample_rate = out_format.sampleRate;
+        snapshot.output_channel_count = static_cast<uint32_t>(out_format.channelCount);
+      }
+    }
+    if (AVAudioInputNode* input_node = InputNodeOrNil()) {
+      AVAudioFormat* in_format = [input_node inputFormatForBus:0];
+      if (in_format != nil) {
+        snapshot.input_sample_rate = in_format.sampleRate;
+        snapshot.input_channel_count = static_cast<uint32_t>(in_format.channelCount);
+      }
+    }
+  }
+
+#if defined(WEBRTC_IOS)
+  AVAudioSession* session = [AVAudioSession sharedInstance];
+  snapshot.session_sample_rate = session.sampleRate;
+  AVAudioSessionRouteDescription* route = session.currentRoute;
+  if (AVAudioSessionPortDescription* out_port = route.outputs.firstObject) {
+    if (out_port.portType != nil) {
+      snapshot.output_port_type = out_port.portType.UTF8String;
+    }
+  }
+  if (AVAudioSessionPortDescription* in_port = route.inputs.firstObject) {
+    if (in_port.portType != nil) {
+      snapshot.input_port_type = in_port.portType.UTF8String;
+    }
+  }
+#endif
+
+  return snapshot;
 }
 
 void AudioEngineDevice::OnEngineConfigurationChange(AVAudioEngine* engine) {
@@ -2050,6 +2148,13 @@ int32_t AudioEngineDevice::ModifyEngineState(
     needs_rebuild_ = false;
     reset_pending_ = false;
     interruption_recovery_pending_ = false;
+
+    if (engine_state_.render_mode == RenderMode::Device && engine_state_.IsAnyEnabled() &&
+        engine_device_ != nil) {
+      connected_route_snapshot_ = QueryCurrentRouteFormatSnapshot();
+    } else {
+      connected_route_snapshot_.reset();
+    }
   } else if (needs_rebuild) {
     // The failure came after a step that stopped or released something, so
     // the previous state cannot be restored. The engine was torn down to a
@@ -3459,6 +3564,7 @@ int32_t AudioEngineDevice::ApplyDeviceEngineState(EngineStateUpdate state, bool*
 
     LOGI() << "Releasing AVAudioEngine...";
     engine_device_ = nil;
+    connected_route_snapshot_.reset();
   }
 
   // --- Diagnostic: final state after apply ---

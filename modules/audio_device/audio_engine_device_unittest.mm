@@ -149,8 +149,20 @@ class TestAudioEngineDevice : public AudioEngineDevice {
 
   AVAudioEngine* EngineDevice() const { return engine_device_for_testing(); }
 
+  void SetMockRouteSnapshot(const RouteFormatSnapshot& snapshot) {
+    mock_route_snapshot_ = snapshot;
+  }
+
  private:
   bool IsMicrophonePermissionAuthorized() override { return microphone_authorized; }
+  RouteFormatSnapshot QueryCurrentRouteFormatSnapshot() const override {
+    if (mock_route_snapshot_.has_value()) {
+      return *mock_route_snapshot_;
+    }
+    return AudioEngineDevice::QueryCurrentRouteFormatSnapshot();
+  }
+
+  std::optional<RouteFormatSnapshot> mock_route_snapshot_;
 };
 
 class AudioEngineDeviceTest : public ::testing::Test {
@@ -1046,6 +1058,139 @@ TEST_F(AudioEngineDeviceTest, ConfigurationChangePreservesPersistentRecordingMod
               ElementsAre("DidStop(1,0)", "WillRelease", "DidCreate", "WillConnectOutput",
                           "WillStart(1,0)"));
   EXPECT_TRUE(State().input_enabled_persistent_mode);
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, ValidRouteChangeUnchangedSnapshotIsNoOp) {
+  AudioEngineDevice::RouteFormatSnapshot snapshot;
+  snapshot.session_sample_rate = 48000;
+  snapshot.output_sample_rate = 48000;
+  snapshot.output_channel_count = 2;
+  snapshot.output_port_type = "BuiltInReceiver";
+  adm_->SetMockRouteSnapshot(snapshot);
+
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  adm_->OnValidRouteChange();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, ValidRouteChangeSampleRateChangeRecreatesWithoutCyclingSession) {
+  AudioEngineDevice::RouteFormatSnapshot bt_snapshot;
+  bt_snapshot.session_sample_rate = 24000;
+  bt_snapshot.output_sample_rate = 24000;
+  bt_snapshot.output_channel_count = 1;
+  bt_snapshot.input_sample_rate = 24000;
+  bt_snapshot.input_channel_count = 1;
+  bt_snapshot.output_port_type = "BluetoothHFP";
+  bt_snapshot.input_port_type = "BluetoothHFP";
+  adm_->SetMockRouteSnapshot(bt_snapshot);
+
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  AudioEngineDevice::RouteFormatSnapshot speaker_snapshot = bt_snapshot;
+  speaker_snapshot.session_sample_rate = 48000;
+  speaker_snapshot.output_sample_rate = 48000;
+  speaker_snapshot.output_channel_count = 2;
+  speaker_snapshot.input_sample_rate = 48000;
+  speaker_snapshot.output_port_type = "BuiltInSpeaker";
+  speaker_snapshot.input_port_type = "MicrophoneBuiltIn";
+  adm_->SetMockRouteSnapshot(speaker_snapshot);
+
+  adm_->OnValidRouteChange();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidStop(1,0)", "WillRelease", "DidCreate", "WillConnectOutput",
+                          "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+
+  // Repeated route notification with matching snapshot does not recreate again.
+  adm_->OnValidRouteChange();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+}
+
+TEST_F(AudioEngineDeviceTest, ValidRouteChangeSameRatePortSwitchRecreatesWithoutCyclingSession) {
+  AudioEngineDevice::RouteFormatSnapshot receiver_snapshot;
+  receiver_snapshot.session_sample_rate = 48000;
+  receiver_snapshot.output_sample_rate = 48000;
+  receiver_snapshot.output_channel_count = 1;
+  receiver_snapshot.input_sample_rate = 48000;
+  receiver_snapshot.input_channel_count = 1;
+  receiver_snapshot.output_port_type = "BuiltInReceiver";
+  receiver_snapshot.input_port_type = "MicrophoneBuiltIn";
+  adm_->SetMockRouteSnapshot(receiver_snapshot);
+
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  AudioEngineDevice::RouteFormatSnapshot speaker_snapshot = receiver_snapshot;
+  speaker_snapshot.output_port_type = "BuiltInSpeaker";
+  adm_->SetMockRouteSnapshot(speaker_snapshot);
+
+  adm_->OnValidRouteChange();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidStop(1,0)", "WillRelease", "DidCreate", "WillConnectOutput",
+                          "WillStart(1,0)"));
+  EXPECT_TRUE(adm_->Playing());
+  EXPECT_TRUE(adm_->IsEngineRunning());
+}
+
+TEST_F(AudioEngineDeviceTest, ValidRouteChangeCoalescesAndIgnoresWhenInterruptedOrPending) {
+  AudioEngineDevice::RouteFormatSnapshot initial_snapshot;
+  initial_snapshot.session_sample_rate = 48000;
+  initial_snapshot.output_sample_rate = 48000;
+  initial_snapshot.output_channel_count = 1;
+  initial_snapshot.output_port_type = "BuiltInReceiver";
+  adm_->SetMockRouteSnapshot(initial_snapshot);
+
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  AudioEngineDevice::RouteFormatSnapshot changed_snapshot = initial_snapshot;
+  changed_snapshot.output_port_type = "BuiltInSpeaker";
+  adm_->SetMockRouteSnapshot(changed_snapshot);
+
+  // Burst of route changes coalesces into a single recreate.
+  adm_->OnValidRouteChange();
+  adm_->OnValidRouteChange();
+  adm_->OnValidRouteChange();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(),
+              ElementsAre("DidStop(1,0)", "WillRelease", "DidCreate", "WillConnectOutput",
+                          "WillStart(1,0)"));
+
+  // Ignored while interrupted.
+  adm_->OnInterruptionBegin(0);
+  ProcessPendingTasks();
+  observer_.TakeCalls();
+  AudioEngineDevice::RouteFormatSnapshot bt_snapshot = changed_snapshot;
+  bt_snapshot.output_port_type = "BluetoothHFP";
+  adm_->SetMockRouteSnapshot(bt_snapshot);
+  adm_->OnValidRouteChange();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
+
+  adm_->OnInterruptionEnd(true);
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), ElementsAre("WillStart(1,0)"));
+}
+
+TEST_F(AudioEngineDeviceTest, ValidRouteChangeAfterInitialPlayoutUsesLiveOutputFormatSnapshot) {
+  ASSERT_NO_FATAL_FAILURE(StartPlayoutOrSkip());
+  if (IsSkipped()) return;
+
+  adm_->OnValidRouteChange();
+  ProcessPendingTasks();
+  EXPECT_THAT(observer_.TakeCalls(), IsEmpty());
   EXPECT_TRUE(adm_->Playing());
   EXPECT_TRUE(adm_->IsEngineRunning());
 }

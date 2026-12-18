@@ -20,6 +20,8 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 
 #include "api/audio_options.h"
 #include "api/environment/environment.h"
@@ -284,6 +286,29 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   // remove it.
   void SetFaultInjectorForTesting(std::function<int32_t(FaultPoint)> injector);
 
+  // Snapshot of active audio session route ports and connected graph formats,
+  // used to determine whether a valid route change requires an engine recreate.
+  struct RouteFormatSnapshot {
+    double session_sample_rate = 0;
+    double output_sample_rate = 0;
+    uint32_t output_channel_count = 0;
+    double input_sample_rate = 0;
+    uint32_t input_channel_count = 0;
+    std::string output_port_type;
+    std::string input_port_type;
+
+    bool operator==(const RouteFormatSnapshot& rhs) const {
+      return session_sample_rate == rhs.session_sample_rate &&
+             output_sample_rate == rhs.output_sample_rate &&
+             output_channel_count == rhs.output_channel_count &&
+             input_sample_rate == rhs.input_sample_rate &&
+             input_channel_count == rhs.input_channel_count &&
+             output_port_type == rhs.output_port_type &&
+             input_port_type == rhs.input_port_type;
+    }
+    bool operator!=(const RouteFormatSnapshot& rhs) const { return !(*this == rhs); }
+  };
+
  private:
   using EngineStateUpdate = audio_engine::EngineStateUpdate;
   using TransitionPlan = audio_engine::TransitionPlan;
@@ -375,6 +400,10 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
 #endif
 
  protected:
+  // Queries the live route ports and connected graph formats on `thread_`.
+  // Overridable in unit tests to simulate hardware route and sample-rate shifts.
+  virtual RouteFormatSnapshot QueryCurrentRouteFormatSnapshot() const;
+
   // Handles AVAudioEngineConfigurationChangeNotification on any thread,
   // coalescing rapid bursts and recreating a stopped device engine in a single
   // transition.
@@ -453,7 +482,9 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   AVAudioPCMBuffer* converter_buffer_;
 
   void* configuration_observer_ RTC_GUARDED_BY(thread_) = nullptr;
+  std::optional<RouteFormatSnapshot> connected_route_snapshot_ RTC_GUARDED_BY(thread_);
   std::atomic<bool> config_change_pending_{false};
+  std::atomic<bool> route_change_pending_{false};
 
   std::function<int32_t(FaultPoint)> fault_injector_ RTC_GUARDED_BY(thread_);
 };
