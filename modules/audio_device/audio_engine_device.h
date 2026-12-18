@@ -127,7 +127,6 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   static constexpr AudioDuckingLevel AudioDuckingLevelMin = audio_engine::AudioDuckingLevelMin;
   static constexpr AudioDuckingLevel AudioDuckingLevelMid = audio_engine::AudioDuckingLevelMid;
   static constexpr AudioDuckingLevel AudioDuckingLevelMax = audio_engine::AudioDuckingLevelMax;
-
   // The state of the engine, see audio_engine_state.h.
   using EngineState = audio_engine::EngineState;
 
@@ -283,12 +282,43 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   using EngineStateUpdate = audio_engine::EngineStateUpdate;
   using TransitionPlan = audio_engine::TransitionPlan;
 
+  // The committed state. Every change goes through ModifyEngineState.
+  //
+  // Commit rules:
+  // - A transition that succeeds commits the requested state.
+  // - A transition that fails before any step stopped or released something
+  //   rolls back and commits nothing, except for cancellations and interruption
+  //   state during a pending rebuild (see AfterFailedRebuild).
+  // - A transition that fails after such a step (including a stop at
+  //   interruption begin followed by a failed resume) cannot roll back to the
+  //   previous state, because a stopped or released engine is not restored.
+  //   The module then tears the engine down to a baseline, commits the
+  //   requested state with `needs_rebuild_` set, and returns the error. So
+  //   an error can be returned while the requested state is committed.
+  //
+  // While `needs_rebuild_` is set nothing runs, Playing(), Recording(),
+  // PlayoutIsInitialized() and RecordingIsInitialized() return false, and
+  // GetEngineState() still returns the requested state. During an interruption
+  // requests only update that state. Otherwise the next transition, even one
+  // that requests the committed state again, rebuilds from RebuildBaseline().
   EngineState engine_state_ RTC_GUARDED_BY(thread_);
+  bool needs_rebuild_ RTC_GUARDED_BY(thread_) = false;
 
   int32_t ModifyEngineState(std::function<EngineState(EngineState)> state_transform);
 
-  int32_t ApplyDeviceEngineState(EngineStateUpdate state);
+  // `needs_rebuild` is set when the transition failed after a step that
+  // stopped or released something, and the engine was torn down.
+  int32_t ApplyDeviceEngineState(EngineStateUpdate state, bool* needs_rebuild);
   int32_t ApplyManualEngineState(EngineStateUpdate state);
+
+  // Brings the device engine to a known baseline after a failed transition:
+  // no configuration observer, engine stopped and released, buffers stopped,
+  // nodes and converter dropped. Teardown hooks are sent only with a non-nil
+  // engine. `observer_enabled` says whether the observer still holds an
+  // enable. If an accepted engine remains, it gets OnEngineDidDisable
+  // with nothing enabled. During a recreate, rollback sends the disable
+  // before releasing the replacement if the observer accepted its creation.
+  void TearDownAfterFailedTransition(bool observer_enabled);
 
   // Recreates `fine_audio_buffer_` if null: the enable steps that create it and
   // the buffer-start steps that use it have different conditions.
@@ -333,7 +363,7 @@ class AudioEngineDevice : public AudioDeviceModule, public AudioSessionObserver 
   std::vector<std::string> input_device_labels_;
 #endif
 
-  bool IsMicrophonePermissionAuthorized();
+  virtual bool IsMicrophonePermissionAuthorized();
 
 #if !TARGET_OS_OSX
   bool IsAudioSessionCategoryValid(NSString* category, bool is_input_enabled,

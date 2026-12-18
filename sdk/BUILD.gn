@@ -1416,6 +1416,9 @@ if (is_ios || is_mac) {
             "../test:wait_until",
             "//third_party/libyuv",
           ]
+          if (rtc_include_internal_audio_device) {
+            deps += [ "../api/audio:create_audio_device_module" ]
+          }
           if (target_environment != "xrdevice" && target_environment != "xrsimulator") {
             deps += [
               ":metal_objc",

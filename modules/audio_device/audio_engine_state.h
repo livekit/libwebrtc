@@ -114,6 +114,11 @@ struct EngineState {
   bool IsAnyEnabled() const { return IsInputEnabled() || IsOutputEnabled(); }
   bool IsAnyRunning() const { return IsInputRunning() || IsOutputRunning(); }
 
+  // Requested work survives a temporary mute or loss of availability.
+  bool HasPendingDemand() const {
+    return input_enabled || output_enabled || input_enabled_persistent_mode;
+  }
+
   bool IsOutputDefaultDevice() const { return output_device_id == 0; }
   bool IsInputDefaultDevice() const { return input_device_id == 0; }
 };
@@ -128,6 +133,13 @@ struct EngineStateUpdate {
   bool DidEnableOutput() const { return !prev.IsOutputEnabled() && next.IsOutputEnabled(); }
 
   bool DidEnableInput() const { return !prev.IsInputEnabled() && next.IsInputEnabled(); }
+
+  // Check before changing either graph. Manual input does not use the
+  // microphone even when both rendering modes have input enabled.
+  bool NeedsMicrophonePermission() const {
+    return next.render_mode == RenderMode::Device && next.IsInputEnabled() &&
+           (prev.render_mode == RenderMode::Manual || !prev.IsInputEnabled());
+  }
 
   bool DidDisableOutput() const { return prev.IsOutputEnabled() && !next.IsOutputEnabled(); }
 
@@ -210,7 +222,6 @@ struct TransitionPlan {
 
   // Fire OnEngineWillEnable, then check the session for the enable.
   bool will_enable = false;
-  bool check_microphone_permission = false;
   bool check_session_category = false;
 
   bool configure_voice_processing = false;
@@ -248,6 +259,18 @@ struct TransitionPlan {
 // Plans a transition in device rendering mode. Pure, the result depends only
 // on `update`.
 TransitionPlan PlanDeviceTransition(const EngineStateUpdate& update);
+
+// The state a rebuild plans from. After a transition fails past a step that
+// stopped or released something, AudioEngineDevice tears the engine down and
+// commits the requested state with a rebuild pending. The next transition
+// then starts from `committed` with nothing enabled or running, so it creates,
+// enables and starts the engine like a fresh enable. Termination uses the
+// same state to drop every request in a single transition.
+EngineState RebuildBaseline(const EngineState& committed);
+
+// A failed retry keeps cancellations, device fallback and the latest
+// interruption state without accepting new capture or playout requests.
+EngineState AfterFailedRebuild(EngineState pending, const EngineState& requested);
 
 }  // namespace audio_engine
 }  // namespace webrtc

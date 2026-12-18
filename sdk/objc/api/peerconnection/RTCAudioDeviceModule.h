@@ -144,6 +144,18 @@ RTC_OBJC_EXPORT @protocol RTC_OBJC_TYPE
 // Teardown events (`didStopEngine`, `didDisableEngine` and `willReleaseEngine`)
 // fire once the engine has stopped, which cannot be undone. A non-zero result
 // is only logged, and the operation completes.
+//
+// An operation can fail after it stopped or released the engine, for example
+// when a recreate or a resume after interruption fails. The module tears down
+// the engine, keeps the requested state and returns the error. It reports a
+// full disable if the delegate still holds an enable and there is an accepted
+// engine to pass. If `didCreateEngine` rejects a replacement after the old
+// engine was released, there is no such engine.
+//
+// While a rebuild is pending, `isPlaying` and `isRecording` report NO. An
+// interruption defers setup until its end. Otherwise even an identical request
+// retries setup. A failed retry keeps stops, mute requests and withdrawals of
+// availability. Termination drops all demand without rebuilding.
 - (NSInteger)audioDeviceModule:(RTC_OBJC_TYPE(RTCAudioDeviceModule) *)audioDeviceModule
                didCreateEngine:(AVAudioEngine *)engine
     NS_SWIFT_NAME(audioDeviceModule(_:didCreateEngine:));
@@ -161,11 +173,10 @@ RTC_OBJC_EXPORT @protocol RTC_OBJC_TYPE
     NS_SWIFT_NAME(audioDeviceModule(_:didStopEngine:isPlayoutEnabled:isRecordingEnabled:));
 
 // `isPlayoutEnabled` and `isRecordingEnabled` describe the state the engine is
-// left in. Also called when an enable operation fails after a successful
-// `willEnableEngine`, with the state from before that operation, so the
-// delegate can release what it acquired there. No call follows a
-// `willEnableEngine` that returns an error, so a delegate must not hold
-// anything for that operation when it fails.
+// left in. If setup fails after `willEnableEngine` succeeded, rollback
+// reports the previous state when restored, or a full disable on teardown.
+// A failed `willEnableEngine` must release its own acquisitions. Teardown
+// can still disable an earlier successful enable.
 - (NSInteger)audioDeviceModule:(RTC_OBJC_TYPE(RTCAudioDeviceModule) *)audioDeviceModule
               didDisableEngine:(AVAudioEngine *)engine
               isPlayoutEnabled:(BOOL)isPlayoutEnabled
@@ -350,7 +361,8 @@ RTC_OBJC_EXPORT
 @property(nonatomic, readonly) BOOL isMicrophoneMuted;
 - (NSInteger)setMicrophoneMuted:(BOOL)muted;
 
-// Directly get & set engine state.
+// Requested playout, recording and mute state, including during a pending
+// rebuild. Writing these fields preserves availability and other settings.
 @property(nonatomic, assign) RTC_OBJC_TYPE(RTCAudioEngineState) engineState;
 
 @property(nonatomic, readonly, getter=isRecordingAlwaysPreparedMode)

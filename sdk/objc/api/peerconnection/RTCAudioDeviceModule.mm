@@ -464,7 +464,10 @@ class AudioDeviceObserver : public webrtc::AudioDeviceObserver {
   if (module == nullptr) return;
 
   _workerThread->BlockingCall([module, state] {
+    // The ObjC struct only represents demand and mute. Preserve the current
+    // interruption, availability and configuration on the same worker turn.
     webrtc::AudioEngineDevice::EngineState result;
+    if (module->GetEngineState(&result) != 0) return;
     result.output_enabled = state.outputEnabled;
     result.output_running = state.outputRunning;
     result.input_enabled = state.inputEnabled;

@@ -305,6 +305,19 @@ class AudioDeviceObserver {
   // Teardown hooks (OnEngineDidStop, OnEngineDidDisable and OnEngineWillRelease)
   // run once the engine has stopped, which cannot be undone. A non-zero result
   // is only logged, and the operation completes.
+  //
+  // An operation can fail after it stopped or released the engine, for
+  // example when a recreate or a resume after interruption fails. The ADM
+  // cannot restore the previous state, so it tears down the engine, keeps the
+  // requested state and returns the error. It reports a full disable if the
+  // observer still holds an enable and there is an accepted engine to pass.
+  // If OnEngineDidCreate rejects a replacement after the old engine was
+  // released, there is no such engine. No hook receives a nil engine.
+  //
+  // While a rebuild is pending, an interruption defers setup until its end.
+  // Otherwise even an identical request retries setup. A failed retry keeps
+  // stops, mute requests and withdrawals of availability. Termination drops
+  // all demand, including prepared input, without rebuilding.
   virtual int32_t OnEngineDidCreate(AVAudioEngine* engine) { return 0; }
 
   // `voice_processing_enabled` reports the resolved Apple Voice Processing I/O
@@ -329,11 +342,10 @@ class AudioDeviceObserver {
   }
 
   // `playout_enabled` and `recording_enabled` describe the state the engine is
-  // left in. Also called when an enable operation fails after a successful
-  // OnEngineWillEnable, with the state from before that operation, so the
-  // observer can release what it acquired in OnEngineWillEnable. No call
-  // follows an OnEngineWillEnable that returns an error, so an observer must
-  // not hold anything for that operation when it fails.
+  // left in. If setup fails after OnEngineWillEnable succeeded, rollback
+  // reports the previous state when restored, or a full disable on teardown.
+  // A failed OnEngineWillEnable must release its own acquisitions. Teardown
+  // can still disable an earlier successful enable.
   virtual int32_t OnEngineDidDisable(AVAudioEngine* engine, bool playout_enabled,
                                      bool recording_enabled) {
     return 0;

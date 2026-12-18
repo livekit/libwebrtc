@@ -43,7 +43,6 @@ std::vector<std::string> Steps(const TransitionPlan& plan) {
   add(plan.release_engine, "release");
   add(plan.create_engine, "create");
   add(plan.will_enable, "will_enable");
-  add(plan.check_microphone_permission, "check_permission");
   add(plan.check_session_category, "check_category");
   add(plan.configure_voice_processing, "configure_vp");
   add(plan.enable_output, "enable_output");
@@ -64,7 +63,12 @@ std::vector<std::string> Steps(const TransitionPlan& plan) {
 }
 
 std::vector<std::string> Plan(const EngineState& prev, const EngineState& next) {
-  return Steps(PlanDeviceTransition({prev, next}));
+  const EngineStateUpdate update{prev, next};
+  auto steps = Steps(PlanDeviceTransition(update));
+  if (update.NeedsMicrophonePermission()) {
+    steps.insert(steps.begin(), "check_permission");
+  }
+  return steps;
 }
 
 EngineState Idle() {
@@ -330,7 +334,7 @@ TEST(AudioEngineStateTest, StopPlayout) {
 
 TEST(AudioEngineStateTest, InitAndStartRecordingFromIdle) {
   EXPECT_THAT(Plan(Idle(), Recording()),
-              ElementsAre("create", "will_enable", "check_permission", "check_category",
+              ElementsAre("check_permission", "create", "will_enable", "check_category",
                           "configure_vp", "enable_output", "enable_input", "ducking", "vp_bypass",
                           "agc", "devices", "start_playout_buffer", "start_record_buffer",
                           "start"));
@@ -344,7 +348,7 @@ TEST(AudioEngineStateTest, StartRecordingWhilePlaying) {
   // Enabling input changes the graph, so the engine restarts. Output stays
   // enabled, so no recreate and no new engine.
   EXPECT_THAT(Plan(Playing(), next),
-              ElementsAre("stop", "will_enable", "check_permission", "check_category",
+              ElementsAre("check_permission", "stop", "will_enable", "check_category",
                           "configure_vp", "enable_input", "ducking", "vp_bypass", "agc",
                           "start_playout_buffer", "start_record_buffer", "start"));
 }
@@ -383,7 +387,7 @@ TEST(AudioEngineStateTest, RestartModeUnmuteWhilePlaying) {
   EngineState next = prev;
   next.input_muted = false;
   EXPECT_THAT(Plan(prev, next),
-              ElementsAre("stop", "will_enable", "check_permission", "check_category",
+              ElementsAre("check_permission", "stop", "will_enable", "check_category",
                           "configure_vp", "enable_input", "ducking", "vp_bypass", "agc",
                           "start_playout_buffer", "start_record_buffer", "start"));
 }
@@ -461,9 +465,18 @@ TEST(AudioEngineStateTest, AvailabilityBackOn) {
   prev.input_available = false;
   prev.output_available = false;
   EXPECT_THAT(Plan(prev, PlayingAndRecording()), ElementsAre(
-      "create", "will_enable", "check_permission", "check_category", "configure_vp",
+      "check_permission", "create", "will_enable", "check_category", "configure_vp",
       "enable_output", "enable_input", "ducking", "vp_bypass", "agc", "devices",
       "start_playout_buffer", "start_record_buffer", "start"));
+}
+
+TEST(AudioEngineStateTest, FullDisableTakesPriorityOverRecreate) {
+  EngineState next = Idle();
+  next.voice_processing_enabled = false;
+  next.output_device_id = 7;
+  EXPECT_THAT(Plan(Playing(), next),
+              ElementsAre("stop", "stop_playout_buffer", "stop_record_buffer", "disable_output",
+                          "did_disable", "final_release"));
 }
 
 // Interruption begin and end in each running state.
@@ -596,6 +609,107 @@ TEST(AudioEngineStateTest, IdleToIdleNeedsNoEngine) {
   EXPECT_FALSE(plan.final_release);
   EXPECT_FALSE(plan.start_engine);
   EXPECT_THAT(Steps(TransitionPlan()), IsEmpty());
+}
+
+// MARK: - Rebuild after a failed transition
+
+TEST(AudioEngineStateTest, RebuildBaselineHasNothingEnabledAndKeepsConfiguration) {
+  EngineState committed = PlayingAndRecording();
+  committed.input_enabled_persistent_mode = true;
+  committed.mute_mode = MuteMode::InputMixer;
+  committed.voice_processing_enabled = false;
+  committed.output_device_id = 7;
+  committed.default_input_device_update_count = 3;
+  committed.is_interrupted = true;
+
+  EngineState baseline = RebuildBaseline(committed);
+  EXPECT_FALSE(baseline.IsAnyEnabled());
+  EXPECT_FALSE(baseline.IsAnyRunning());
+  EXPECT_EQ(baseline.mute_mode, MuteMode::InputMixer);
+  EXPECT_FALSE(baseline.voice_processing_enabled);
+  EXPECT_EQ(baseline.output_device_id, 7u);
+  EXPECT_EQ(baseline.default_input_device_update_count, 3u);
+  EXPECT_TRUE(baseline.is_interrupted);
+}
+
+TEST(AudioEngineStateTest, RebuildIsAFreshEnable) {
+  // Same steps as from idle: a new engine, will-enable, then start.
+  EXPECT_EQ(Plan(RebuildBaseline(Playing()), Playing()), Plan(Idle(), Playing()));
+  EXPECT_EQ(Plan(RebuildBaseline(PlayingAndRecording()), PlayingAndRecording()),
+            Plan(Idle(), Recording()));
+
+  TransitionPlan plan = PlanDeviceTransition({RebuildBaseline(Playing()), Playing()});
+  EXPECT_FALSE(plan.stop_engine);
+  EXPECT_FALSE(plan.release_engine);
+  EXPECT_FALSE(plan.final_release);
+  EXPECT_TRUE(plan.create_engine);
+  EXPECT_TRUE(plan.will_enable);
+  EXPECT_TRUE(plan.start_engine);
+}
+
+TEST(AudioEngineStateTest, FailedRebuildKeepsCancellations) {
+  EngineState pending = Interrupted(PlayingAndRecording());
+  pending.input_enabled_persistent_mode = true;
+  EngineState requested = Playing();
+  requested.input_available = false;
+  EXPECT_EQ(AfterFailedRebuild(pending, requested), requested);
+
+  requested = Recording();
+  requested.output_available = false;
+  requested.input_muted = true;
+  EXPECT_EQ(AfterFailedRebuild(pending, requested), requested);
+}
+
+TEST(AudioEngineStateTest, FailedRebuildCannotAddDemandOrUnmute) {
+  EngineState pending = Playing();
+  pending.input_available = false;
+  EngineState requested = PlayingAndRecording();
+  requested.input_enabled_persistent_mode = true;
+  requested.output_device_id = 7;
+  EXPECT_EQ(AfterFailedRebuild(pending, requested), pending);
+
+  pending = Recording();
+  pending.input_muted = true;
+  pending.output_available = false;
+  EXPECT_EQ(AfterFailedRebuild(pending, requested), pending);
+}
+
+TEST(AudioEngineStateTest, FailedRebuildKeepsFallbackToDefaultDevices) {
+  EngineState pending = PlayingAndRecording();
+  pending.output_device_id = 42;
+  pending.input_device_id = 43;
+  EngineState requested = pending;
+  requested.output_device_id = 0;
+  pending = AfterFailedRebuild(pending, requested);
+  EXPECT_TRUE(pending.IsOutputDefaultDevice());
+  EXPECT_EQ(pending.input_device_id, 43u);
+
+  requested = pending;
+  requested.input_device_id = 0;
+  pending = AfterFailedRebuild(pending, requested);
+  EXPECT_TRUE(pending.IsInputDefaultDevice());
+  EXPECT_TRUE(pending.IsOutputDefaultDevice());
+  EXPECT_EQ(pending, PlayingAndRecording());
+}
+
+TEST(AudioEngineStateTest, StopWhileRebuildPendingTouchesNoEngine) {
+  TransitionPlan plan = PlanDeviceTransition({RebuildBaseline(Playing()), Idle()});
+  EXPECT_FALSE(plan.stop_engine);
+  EXPECT_FALSE(plan.did_disable);
+  EXPECT_FALSE(plan.final_release);
+  EXPECT_FALSE(plan.create_engine);
+}
+
+TEST(AudioEngineStateTest, RebuildToAnotherDeviceStartsFromNothing) {
+  EngineState next = Playing();
+  next.output_device_id = 7;
+  TransitionPlan plan = PlanDeviceTransition({RebuildBaseline(Playing()), next});
+  // The device change still counts as a recreate, but there is no engine to
+  // release. ApplyDeviceEngineState skips the release without an engine.
+  EXPECT_TRUE(plan.release_engine);
+  EXPECT_FALSE(plan.stop_engine);
+  EXPECT_TRUE(plan.create_engine);
+  EXPECT_TRUE(plan.will_enable);
 }
 
 }  // namespace
