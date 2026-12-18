@@ -13,6 +13,7 @@
 
 #include <jni.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -83,11 +84,8 @@ class AudioRecordJni : public AudioInput {
   std::optional<bool> BuiltInNSIsRequested() const override;
   std::optional<bool> BuiltInNSIsEnabled() const override;
 
-  // Called from Java side so we can cache the address of the Java-manged
-  // `byte_buffer` in `direct_buffer_address_`. The size of the buffer
-  // is also stored in `direct_buffer_capacity_in_bytes_`.
-  // This method will be called by the WebRtcAudioRecord constructor, i.e.,
-  // on the same thread that this object is created on.
+  // Called from Java during InitRecording() on the control thread so we can
+  // cache the direct buffer address, byte capacity, and frame count.
   void CacheDirectBufferAddress(JNIEnv* env,
                                 const jni_zero::JavaRef<jobject>& j_caller,
                                 const jni_zero::JavaRef<jobject>& byte_buffer);
@@ -123,17 +121,17 @@ class AudioRecordJni : public AudioInput {
   // possible values. See audio_common.h for details.
   const int total_delay_ms_;
 
-  // Cached copy of address to direct audio buffer owned by `j_audio_record_`.
-  void* direct_buffer_address_;
+  // Cached address of the direct audio buffer owned by `j_audio_record_`.
+  // Published with release semantics after `frames_per_buffer_` and read with
+  // acquire semantics in DataIsRecorded(). Lifetime follows Java recording.
+  std::atomic<void*> direct_buffer_address_;
 
   // Number of bytes in the direct audio buffer owned by `j_audio_record_`.
   size_t direct_buffer_capacity_in_bytes_;
 
-  // Number audio frames per audio buffer. Each audio frame corresponds to
-  // one sample of PCM mono data at 16 bits per sample. Hence, each audio
-  // frame contains 2 bytes (given that the Java layer only supports mono).
-  // Example: 480 for 48000 Hz or 441 for 44100 Hz.
-  size_t frames_per_buffer_;
+  // Number of 16-bit PCM frames per 10 ms buffer (e.g. 480 at 48 kHz).
+  // Published before `direct_buffer_address_` in CacheDirectBufferAddress().
+  std::atomic<size_t> frames_per_buffer_;
 
   bool initialized_;
 

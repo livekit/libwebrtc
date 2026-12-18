@@ -12,6 +12,7 @@
 
 #include <jni.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -107,6 +108,7 @@ int32_t AudioRecordJni::Terminate() {
   RTC_LOG(LS_INFO) << "Terminate";
   RTC_DCHECK(thread_checker_.IsCurrent());
   StopRecording();
+  env_ = nullptr;
   thread_checker_.Detach();
   return 0;
 }
@@ -126,16 +128,20 @@ int32_t AudioRecordJni::InitRecording() {
       env_, j_audio_record_, audio_parameters_.sample_rate(),
       static_cast<int>(audio_parameters_.channels()));
   if (frames_per_buffer < 0) {
-    direct_buffer_address_ = nullptr;
+    direct_buffer_address_.store(nullptr, std::memory_order_release);
+    frames_per_buffer_.store(0, std::memory_order_release);
     RTC_LOG(LS_ERROR) << "InitRecording failed";
     return -1;
   }
-  frames_per_buffer_ = static_cast<size_t>(frames_per_buffer);
-  RTC_LOG(LS_INFO) << "frames_per_buffer: " << frames_per_buffer_;
+  const size_t frames = static_cast<size_t>(frames_per_buffer);
+  RTC_LOG(LS_INFO) << "frames_per_buffer: " << frames;
   const size_t bytes_per_frame = audio_parameters_.channels() * sizeof(int16_t);
-  RTC_CHECK_EQ(direct_buffer_capacity_in_bytes_,
-               frames_per_buffer_ * bytes_per_frame);
-  RTC_CHECK_EQ(frames_per_buffer_, audio_parameters_.frames_per_10ms_buffer());
+  RTC_CHECK_EQ(direct_buffer_capacity_in_bytes_, frames * bytes_per_frame);
+  RTC_CHECK_EQ(frames, audio_parameters_.frames_per_10ms_buffer());
+  RTC_CHECK_EQ(frames, frames_per_buffer_.load(std::memory_order_relaxed));
+  // Detach after Java has drained any prior timed-out delivery so a delayed
+  // callback that reattached thread_checker_java_ cannot fail the next reader.
+  thread_checker_java_.Detach();
   initialized_ = true;
   return 0;
 }
@@ -184,17 +190,21 @@ int32_t AudioRecordJni::StopRecording() {
         << "HISTOGRAM(WebRTC.Audio.SourceMatchesRecordingSession): "
         << session_was_ok;
   }
-  if (!Java_WebRtcAudioRecord_stopRecording(env_, j_audio_record_)) {
-    RTC_LOG(LS_ERROR) << "StopRecording failed";
-    return -1;
-  }
-  // If we don't detach here, we will hit a RTC_DCHECK in OnDataIsRecorded()
-  // next time StartRecording() is called since it will create a new Java
-  // thread.
+  const bool stopped =
+      Java_WebRtcAudioRecord_stopRecording(env_, j_audio_record_);
+  // Java always closes the native delivery gate and clears its init/start
+  // flags before returning, even on drain timeout. Clear C++ recording state
+  // unconditionally so Recording() cannot stay stuck true across restarts or
+  // re-enter JNI with a stale env_ from ~AudioRecordJni().
   thread_checker_java_.Detach();
   initialized_ = false;
   recording_ = false;
-  direct_buffer_address_ = nullptr;
+  direct_buffer_address_.store(nullptr, std::memory_order_release);
+  frames_per_buffer_.store(0, std::memory_order_release);
+  if (!stopped) {
+    RTC_LOG(LS_ERROR) << "StopRecording failed";
+    return -1;
+  }
   return 0;
 }
 
@@ -274,11 +284,17 @@ void AudioRecordJni::CacheDirectBufferAddress(
     const jni_zero::JavaRef<jobject>& byte_buffer) {
   RTC_LOG(LS_INFO) << "OnCacheDirectBufferAddress";
   RTC_DCHECK(thread_checker_.IsCurrent());
-  RTC_DCHECK(!direct_buffer_address_);
-  direct_buffer_address_ = env->GetDirectBufferAddress(byte_buffer.obj());
+  RTC_DCHECK(!direct_buffer_address_.load(std::memory_order_relaxed));
+  void* direct_buffer_address = env->GetDirectBufferAddress(byte_buffer.obj());
   jlong capacity = env->GetDirectBufferCapacity(byte_buffer.obj());
   RTC_LOG(LS_INFO) << "direct buffer capacity: " << capacity;
+  RTC_CHECK_GE(capacity, 0);
   direct_buffer_capacity_in_bytes_ = static_cast<size_t>(capacity);
+  const size_t bytes_per_frame = audio_parameters_.channels() * sizeof(int16_t);
+  const size_t frames = direct_buffer_capacity_in_bytes_ / bytes_per_frame;
+  frames_per_buffer_.store(frames, std::memory_order_release);
+  direct_buffer_address_.store(direct_buffer_address,
+                               std::memory_order_release);
 }
 
 // This method is called on a high-priority thread from Java. The name of
@@ -288,12 +304,20 @@ void AudioRecordJni::DataIsRecorded(JNIEnv* env,
                                     int length,
                                     int64_t capture_timestamp_ns) {
   RTC_DCHECK(thread_checker_java_.IsCurrent());
+  void* direct_buffer_address =
+      direct_buffer_address_.load(std::memory_order_acquire);
+  const size_t frames_per_buffer =
+      frames_per_buffer_.load(std::memory_order_acquire);
+  if (!direct_buffer_address || frames_per_buffer == 0) {
+    RTC_LOG(LS_WARNING) << "DataIsRecorded called without an active buffer";
+    return;
+  }
   if (!audio_device_buffer_) {
     RTC_LOG(LS_ERROR) << "AttachAudioBuffer has not been called";
     return;
   }
   audio_device_buffer_->SetRecordedBuffer(
-      direct_buffer_address_, frames_per_buffer_, capture_timestamp_ns);
+      direct_buffer_address, frames_per_buffer, capture_timestamp_ns);
   // We provide one (combined) fixed delay estimate for the APM and use the
   // `playDelayMs` parameter only. Components like the AEC only sees the sum
   // of `playDelayMs` and `recDelayMs`, hence the distributions does not matter.
