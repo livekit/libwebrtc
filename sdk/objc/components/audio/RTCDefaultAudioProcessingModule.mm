@@ -17,10 +17,16 @@
 #import "RTCDefaultAudioProcessingModule.h"
 #import "RTCAudioCustomProcessingAdapter+Private.h"
 #import "RTCAudioProcessingConfig+Private.h"
+#import "RTCNeuralResidualEchoModel+Private.h"
+#import "base/RTCLogging.h"
+
+#include <memory>
+#include <utility>
 
 #include "api/environment/environment_factory.h"
 #include "api/scoped_refptr.h"
 #include "api/audio/builtin_audio_processing_builder.h"
+#include "api/audio/neural_residual_echo_estimator.h"
 #include "modules/audio_processing/include/audio_processing.h"
 
 @implementation RTC_OBJC_TYPE (RTCDefaultAudioProcessingModule) {
@@ -29,6 +35,8 @@
   RTC_OBJC_TYPE(RTCAudioCustomProcessingAdapter) * _capturePostProcessingAdapter;
   RTC_OBJC_TYPE(RTCAudioCustomProcessingAdapter) * _renderPreProcessingAdapter;
 }
+
+@synthesize hasNeuralResidualEchoEstimator = _hasNeuralResidualEchoEstimator;
 
 - (instancetype)init {
   return [self initWithConfig:nil
@@ -41,6 +49,19 @@
         (nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)capturePostProcessingDelegate
       renderPreProcessingDelegate:(nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)
                                       renderPreProcessingDelegate {
+  return [self initWithConfig:config
+      capturePostProcessingDelegate:capturePostProcessingDelegate
+        renderPreProcessingDelegate:renderPreProcessingDelegate
+            neuralResidualEchoModel:nil];
+}
+
+- (instancetype)initWithConfig:(nullable RTC_OBJC_TYPE(RTCAudioProcessingConfig) *)config
+    capturePostProcessingDelegate:
+        (nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)capturePostProcessingDelegate
+      renderPreProcessingDelegate:
+          (nullable id<RTC_OBJC_TYPE(RTCAudioCustomProcessingDelegate)>)renderPreProcessingDelegate
+          neuralResidualEchoModel:
+              (nullable RTC_OBJC_TYPE(RTCNeuralResidualEchoModel) *)neuralResidualEchoModel {
   self = [super init];
   if (self) {
     webrtc::BuiltinAudioProcessingBuilder builder = webrtc::BuiltinAudioProcessingBuilder();
@@ -60,6 +81,18 @@
         initWithDelegate:renderPreProcessingDelegate];
     builder.SetRenderPreProcessing(std::unique_ptr<webrtc::CustomProcessing>(
         _renderPreProcessingAdapter.nativeAudioCustomProcessingModule));
+
+    if (neuralResidualEchoModel != nil) {
+      std::unique_ptr<webrtc::NeuralResidualEchoEstimator> estimator =
+          [neuralResidualEchoModel createNativeEstimator];
+      if (estimator != nullptr) {
+        builder.SetNeuralResidualEchoEstimator(std::move(estimator));
+        _hasNeuralResidualEchoEstimator = YES;
+      } else {
+        RTCLogError(@"Unable to create a neural residual echo estimator. "
+                    @"Continuing without it.");
+      }
+    }
 
     _nativeAudioProcessingModule = builder.Build(webrtc::CreateEnvironment());
   }

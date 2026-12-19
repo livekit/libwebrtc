@@ -22,6 +22,7 @@
 #include "api/audio/builtin_audio_processing_builder.h"
 #include "api/environment/environment_factory.h"
 #include "api/make_ref_counted.h"
+#include "rtc_base/logging.h"
 #include "rtc_base/ref_counted_object.h"
 #include "sdk/android/generated_peerconnection_jni/ExternalAudioProcessingFactory_jni.h"
 #include "sdk/android/native_api/jni/java_types.h"
@@ -56,7 +57,9 @@ void ExternalAudioProcessingJni::Process(int num_bands, int num_frames, int buff
   Java_AudioProcessing_process(env, j_processing_global_, num_bands, num_frames, audio_buffer);
 }
 
-ExternalAudioProcessingFactory::ExternalAudioProcessingFactory() {
+ExternalAudioProcessingFactory::ExternalAudioProcessingFactory(
+    std::unique_ptr<NeuralResidualEchoEstimator>
+        neural_residual_echo_estimator) {
   capture_post_processor_ = new ExternalAudioProcessor();
   std::unique_ptr<webrtc::CustomProcessing> capture_post_processor(
       capture_post_processor_);
@@ -65,10 +68,15 @@ ExternalAudioProcessingFactory::ExternalAudioProcessingFactory() {
   std::unique_ptr<webrtc::CustomProcessing> render_pre_processor(
       render_pre_processor_);
 
-  apm_ = webrtc::BuiltinAudioProcessingBuilder()
-             .SetCapturePostProcessing(std::move(capture_post_processor))
-             .SetRenderPreProcessing(std::move(render_pre_processor))
-             .Build(CreateEnvironment());
+  webrtc::BuiltinAudioProcessingBuilder builder;
+  builder.SetCapturePostProcessing(std::move(capture_post_processor))
+      .SetRenderPreProcessing(std::move(render_pre_processor));
+  if (neural_residual_echo_estimator) {
+    builder.SetNeuralResidualEchoEstimator(
+        std::move(neural_residual_echo_estimator));
+    has_neural_residual_echo_estimator_ = true;
+  }
+  apm_ = builder.Build(CreateEnvironment());
 
   webrtc::AudioProcessing::Config config;
   apm_->ApplyConfig(config);
@@ -76,12 +84,31 @@ ExternalAudioProcessingFactory::ExternalAudioProcessingFactory() {
 
 static ExternalAudioProcessingFactory* default_processor_ptr;
 
-static jlong JNI_ExternalAudioProcessingFactory_GetDefaultApm(JNIEnv* env) {
+// Takes ownership of `j_neural_residual_echo_estimator`, which may be 0. The
+// estimator is only used when this call creates the shared module.
+static jlong JNI_ExternalAudioProcessingFactory_GetDefaultApm(
+    JNIEnv* env,
+    jlong j_neural_residual_echo_estimator) {
+  std::unique_ptr<NeuralResidualEchoEstimator> estimator(
+      reinterpret_cast<NeuralResidualEchoEstimator*>(
+          j_neural_residual_echo_estimator));
   if (!default_processor_ptr) {
-    auto default_processor = webrtc::make_ref_counted<ExternalAudioProcessingFactory>();
+    auto default_processor =
+        webrtc::make_ref_counted<ExternalAudioProcessingFactory>(
+            std::move(estimator));
     default_processor_ptr = default_processor.release();
+  } else if (estimator) {
+    RTC_LOG(LS_WARNING) << "The shared audio processing module already "
+                           "exists, so the neural residual echo model is not "
+                           "used.";
   }
   return webrtc::jni::jlongFromPointer(default_processor_ptr->apm().get());
+}
+
+static jboolean JNI_ExternalAudioProcessingFactory_HasNeuralResidualEchoEstimator(
+    JNIEnv* env) {
+  return default_processor_ptr &&
+         default_processor_ptr->has_neural_residual_echo_estimator();
 }
 
 static jlong JNI_ExternalAudioProcessingFactory_SetCapturePostProcessing(

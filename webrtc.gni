@@ -323,7 +323,18 @@ declare_args() {
 
   # Enable gRPC used for negotiation in multiprocess tests
   rtc_enable_grpc = rtc_enable_protobuf && (is_linux || is_mac)
+
+  # Builds the neural residual echo estimator into the webrtc library and the
+  # Objective-C and Android SDKs, so an app can load a TFLite residual echo
+  # model at runtime with NeuralResidualEchoModel (C++ and Java) or
+  # RTCNeuralResidualEchoModel. Requires rtc_enable_protobuf.
+  # Only the TFLite operators the estimator registers get linked. XNNPACK is
+  # not used by it, so build_tflite_with_xnnpack = false saves a little more.
+  rtc_use_neural_residual_echo_estimator = false
 }
+
+assert(!rtc_use_neural_residual_echo_estimator || rtc_enable_protobuf,
+       "rtc_use_neural_residual_echo_estimator requires rtc_enable_protobuf")
 
 # Make it possible to provide custom locations for some libraries (move these
 # up into declare_args should we need to actually use them for the GN build).

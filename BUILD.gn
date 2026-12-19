@@ -587,6 +587,10 @@ if (!build_with_chromium) {
     if (rtc_include_internal_audio_device) {
       deps += [ "api/audio:create_audio_device_module" ]
     }
+    if (rtc_use_neural_residual_echo_estimator) {
+      allow_poison = [ "default_neural_residual_echo_estimator" ]
+      deps += [ "modules/audio_processing/aec3/neural_residual_echo_estimator:neural_residual_echo_model" ]
+    }
     if (!build_with_chromium) {
       if (is_android) {
         deps += [ "sdk/android" ]

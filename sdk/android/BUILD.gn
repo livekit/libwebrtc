@@ -141,6 +141,7 @@ if (is_android) {
       ":libjingle_peerconnection_jni",
       ":libjingle_peerconnection_metrics_default_jni",
       ":native_api_jni",
+      ":neural_residual_echo_model_jni",
       ":video_egl_jni",
       "../../pc:libjingle_peerconnection",
       "../../rtc_base:checks",
@@ -148,6 +149,9 @@ if (is_android) {
       "../../rtc_base:ssl_adapter",
       "//third_party/jni_zero",
     ]
+    if (rtc_use_neural_residual_echo_estimator) {
+      allow_poison = [ "default_neural_residual_echo_estimator" ]
+    }
     output_extension = "so"
   }
 
@@ -334,6 +338,7 @@ if (is_android) {
       "api/org/webrtc/NetworkMonitor.java",
       "api/org/webrtc/NetworkMonitorAutoDetect.java",
       "api/org/webrtc/NetworkStatePredictorFactoryFactory.java",
+      "api/org/webrtc/NeuralResidualEchoModel.java",
       "api/org/webrtc/PeerConnection.java",
       "api/org/webrtc/PeerConnectionDependencies.java",
       "api/org/webrtc/PeerConnectionFactory.java",
@@ -904,6 +909,7 @@ if (current_os == "linux" || is_android) {
       "../../api/audio:audio_processing",
       "../../api/audio:audio_processing_options_resolver",
       "../../api/audio:builtin_audio_processing_builder",
+      "../../api/audio:neural_residual_echo_estimator_api",
       "../../api/audio_codecs:audio_codecs_api",
       "../../api/crypto:frame_decryptor_interface",
       "../../api/crypto:frame_encryptor_interface",
@@ -950,6 +956,29 @@ if (current_os == "linux" || is_android) {
       "//third_party/abseil-cpp/absl/strings",
       "//third_party/jni_zero",
     ]
+  }
+
+  # Implements NeuralResidualEchoModel.java. Only libjingle_peerconnection_so
+  # depends on it, so the estimator and TFLite are linked only when
+  # rtc_use_neural_residual_echo_estimator is set. Without it the native methods
+  # report the estimator as unsupported.
+  rtc_library("neural_residual_echo_model_jni") {
+    visibility = [ "*" ]
+    sources = [ "src/jni/pc/neural_residual_echo_model.cc" ]
+    deps = [
+      ":generated_peerconnection_jni",
+      ":native_api_jni",
+      "//third_party/jni_zero",
+    ]
+    if (rtc_use_neural_residual_echo_estimator) {
+      allow_poison = [ "default_neural_residual_echo_estimator" ]
+      defines = [ "WEBRTC_USE_NEURAL_RESIDUAL_ECHO_ESTIMATOR" ]
+      deps += [
+        "../../api:scoped_refptr",
+        "../../api/audio:neural_residual_echo_estimator_api",
+        "../../modules/audio_processing/aec3/neural_residual_echo_estimator:neural_residual_echo_model",
+      ]
+    }
   }
 
   # JNI target for java_audio_device_module_java
@@ -1631,6 +1660,7 @@ if (current_os == "linux" || is_android) {
       "api/org/webrtc/MediaSource.java",
       "api/org/webrtc/MediaStream.java",
       "api/org/webrtc/MediaStreamTrack.java",
+      "api/org/webrtc/NeuralResidualEchoModel.java",
       "api/org/webrtc/PeerConnection.java",
       "api/org/webrtc/PeerConnectionFactory.java",
       "api/org/webrtc/RTCStats.java",
