@@ -17,6 +17,8 @@
 #import "base/RTCLogging.h"
 #import "helpers/NSString+StdString.h"
 
+#include <memory>
+
 #include "api/media_stream_interface.h"
 
 namespace webrtc {
@@ -61,6 +63,20 @@ void RtpReceiverDelegateAdapter::OnFirstPacketReceivedAfterReceptiveChange(
 
 @synthesize delegate = _delegate;
 
+- (void)setDelegate:(id<RTC_OBJC_TYPE(RTCRtpReceiverDelegate)>)delegate {
+  // Several wrappers can share the native receiver's single observer slot.
+  // A temporary wrapper from a lookup must leave an existing observer alone.
+  @synchronized(self) {
+    _delegate = delegate;
+    if (!delegate || _observer) {
+      return;
+    }
+    _observer = std::make_unique<webrtc::RtpReceiverDelegateAdapter>(self);
+  }
+  // Registration can synchronously deliver a pending first-packet callback.
+  _nativeRtpReceiver->SetObserver(_observer.get());
+}
+
 - (NSString *)receiverId {
   return [NSString stringForStdString:_nativeRtpReceiver->id()];
 }
@@ -100,7 +116,7 @@ void RtpReceiverDelegateAdapter::OnFirstPacketReceivedAfterReceptiveChange(
 }
 
 - (void)dealloc {
-  if (_nativeRtpReceiver) {
+  if (_observer) {
     _nativeRtpReceiver->SetObserver(nullptr);
   }
 }
@@ -148,8 +164,6 @@ void RtpReceiverDelegateAdapter::OnFirstPacketReceivedAfterReceptiveChange(
     RTCLogInfo(@"RTC_OBJC_TYPE(RTCRtpReceiver)(%p): created receiver: %@",
                self,
                self.description);
-    _observer.reset(new webrtc::RtpReceiverDelegateAdapter(self));
-    _nativeRtpReceiver->SetObserver(_observer.get());
   }
   return self;
 }

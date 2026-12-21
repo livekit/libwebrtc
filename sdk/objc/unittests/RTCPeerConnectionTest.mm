@@ -9,8 +9,12 @@
  */
 
 #import <Foundation/Foundation.h>
+#import <OCMock/OCMock.h>
 #import <XCTest/XCTest.h>
 
+#include "api/scoped_refptr.h"
+#include "api/test/mock_rtpreceiver.h"
+#include "test/gmock.h"
 #include "test/gtest.h"
 
 #include <memory>
@@ -25,6 +29,7 @@
 #import "api/peerconnection/RTCPeerConnection.h"
 #import "api/peerconnection/RTCPeerConnectionFactory+Native.h"
 #import "api/peerconnection/RTCPeerConnectionFactory.h"
+#import "api/peerconnection/RTCRtpReceiver+Private.h"
 #import "api/peerconnection/RTCSessionDescription.h"
 #import "helpers/NSString+StdString.h"
 
@@ -32,6 +37,36 @@
 @end
 
 @implementation RTCPeerConnectionTests
+
+- (void)testTemporaryReceiverWrapperPreservesObserver {
+  webrtc::scoped_refptr<webrtc::MockRtpReceiver> native(
+      new testing::NiceMock<webrtc::MockRtpReceiver>());
+  ON_CALL(*native, id()).WillByDefault(testing::Return("receiver"));
+  webrtc::RtpReceiverObserverInterface *observer = nullptr;
+  ON_CALL(*native, SetObserver(testing::_))
+      .WillByDefault(testing::SaveArg<0>(&observer));
+  RTC_OBJC_TYPE(RTCPeerConnectionFactory) *factory = nil;
+  id delegate =
+      OCMProtocolMock(@protocol(RTC_OBJC_TYPE(RTCRtpReceiverDelegate)));
+  @autoreleasepool {
+    RTC_OBJC_TYPE(RTCRtpReceiver) *receiver =
+        [[RTC_OBJC_TYPE(RTCRtpReceiver) alloc] initWithFactory:factory
+                                             nativeRtpReceiver:native];
+    receiver.delegate = delegate;
+    auto *installed = observer;
+    XCTAssertTrue(installed != nullptr);
+    @autoreleasepool {
+      RTC_OBJC_TYPE(RTCRtpReceiver) *temporary =
+          [[RTC_OBJC_TYPE(RTCRtpReceiver) alloc] initWithFactory:factory
+                                               nativeRtpReceiver:native];
+      XCTAssertEqualObjects(temporary.receiverId, @"receiver");
+      XCTAssertTrue(observer == installed);
+    }
+    XCTAssertTrue(observer == installed);
+    XCTAssertEqual(receiver.delegate, delegate);
+  }
+  XCTAssertTrue(observer == nullptr);
+}
 
 - (void)testConfigurationGetter {
   NSArray *urlStrings = @[ @"stun:stun1.example.net" ];
