@@ -36,7 +36,12 @@ void setNetworkBit(webrtc::PeerConnectionFactoryInterface::Options* options,
 @synthesize ignoreEthernetNetworkAdapter = _ignoreEthernetNetworkAdapter;
 
 - (instancetype)init {
-  return [super init];
+  self = [super init];
+  if (self) {
+    // Same as kDefaultNetworkIgnoreMask.
+    _ignoreLoopbackNetworkAdapter = YES;
+  }
+  return self;
 }
 
 - (webrtc::PeerConnectionFactoryInterface::Options)nativeOptions {

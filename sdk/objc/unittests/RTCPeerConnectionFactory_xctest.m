@@ -19,6 +19,7 @@
 #import "api/peerconnection/RTCMediaStreamTrack.h"
 #import "api/peerconnection/RTCPeerConnection.h"
 #import "api/peerconnection/RTCPeerConnectionFactory.h"
+#import "api/peerconnection/RTCPeerConnectionFactoryOptions.h"
 #import "api/peerconnection/RTCRtpCapabilities.h"
 #import "api/peerconnection/RTCRtpCodecCapability.h"
 #import "api/peerconnection/RTCRtpHeaderExtensionCapability.h"
@@ -71,6 +72,17 @@
 @end
 
 @implementation RTCPeerConnectionFactoryTests
+
+- (void)testDefaultOptionsIgnoreOnlyLoopback {
+  RTC_OBJC_TYPE(RTCPeerConnectionFactoryOptions) *options =
+      [[RTC_OBJC_TYPE(RTCPeerConnectionFactoryOptions) alloc] init];
+
+  XCTAssertTrue(options.ignoreLoopbackNetworkAdapter);
+  XCTAssertFalse(options.ignoreVPNNetworkAdapter);
+  XCTAssertFalse(options.ignoreCellularNetworkAdapter);
+  XCTAssertFalse(options.ignoreWiFiNetworkAdapter);
+  XCTAssertFalse(options.ignoreEthernetNetworkAdapter);
+}
 
 - (void)testPeerConnectionLifetime {
   @autoreleasepool {
