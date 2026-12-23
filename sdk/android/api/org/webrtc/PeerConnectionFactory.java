@@ -147,7 +147,8 @@ public class PeerConnectionFactory {
     public static final int ADAPTER_TYPE_LOOPBACK = 1 << 4;
     public static final int ADAPTER_TYPE_ANY = 1 << 5;
 
-    public int networkIgnoreMask;
+    // Same as kDefaultNetworkIgnoreMask.
+    public int networkIgnoreMask = ADAPTER_TYPE_LOOPBACK;
     public boolean disableEncryption;
     public boolean disableNetworkMonitor;
 
