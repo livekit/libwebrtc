@@ -624,6 +624,13 @@ BasicNetworkManager::~BasicNetworkManager() {
   if (task_safety_flag_) {
     task_safety_flag_->SetNotAlive();
   }
+#if defined(WEBRTC_ANDROID)
+  // Join before the owning network thread can be destroyed. Worker tasks
+  // only post guarded results; they never synchronously call the owner.
+  if (interface_enumerator_) {
+    interface_enumerator_->Stop();
+  }
+#endif
 }
 
 void BasicNetworkManager::OnNetworksChanged() {
@@ -1041,6 +1048,10 @@ void BasicNetworkManager::StopUpdating() {
   if (!start_count_) {
     task_safety_flag_->SetNotAlive();
     task_safety_flag_ = nullptr;
+#if defined(WEBRTC_ANDROID)
+    enumeration_in_flight_ = false;
+    enumeration_pending_ = false;
+#endif
     sent_first_update_ = false;
     StopNetworkMonitor();
   }
@@ -1113,21 +1124,88 @@ void BasicNetworkManager::UpdateNetworksOnce() {
   if (!start_count_)
     return;
 
+#if defined(WEBRTC_ANDROID)
+  RequestNetworkEnumeration();
+#else
   std::vector<std::unique_ptr<Network>> list;
   if (!CreateNetworks(false, &list)) {
     NotifyError();
   } else {
-    bool changed;
-    NetworkManager::Stats stats;
-    MergeNetworkList(std::move(list), &changed, &stats);
-    set_default_local_addresses(QueryDefaultLocalAddress(AF_INET),
-                                QueryDefaultLocalAddress(AF_INET6));
-    if (changed || !sent_first_update_) {
-      NotifyNetworksChanged();
-      sent_first_update_ = true;
-    }
+    ApplyNetworkList(std::move(list));
+  }
+#endif
+}
+
+void BasicNetworkManager::ApplyNetworkList(
+    std::vector<std::unique_ptr<Network>> list) {
+  RTC_DCHECK_RUN_ON(thread_);
+  bool changed;
+  NetworkManager::Stats stats;
+  MergeNetworkList(std::move(list), &changed, &stats);
+  set_default_local_addresses(QueryDefaultLocalAddress(AF_INET),
+                              QueryDefaultLocalAddress(AF_INET6));
+  if (changed || !sent_first_update_) {
+    NotifyNetworksChanged();
+    sent_first_update_ = true;
   }
 }
+
+#if defined(WEBRTC_ANDROID)
+void BasicNetworkManager::RequestNetworkEnumeration() {
+  RTC_DCHECK_RUN_ON(thread_);
+  if (enumeration_in_flight_) {
+    // Preserve a network-change event received while a snapshot was pending
+    // without allowing repeated callbacks to queue unbounded work.
+    enumeration_pending_ = true;
+    return;
+  }
+
+  if (!interface_enumerator_) {
+    auto worker = Thread::Create();
+    worker->SetName("interface_enumerator", nullptr);
+    if (!worker->Start()) {
+      RTC_LOG(LS_ERROR) << "Failed to start interface enumeration worker";
+      NotifyError();
+      return;
+    }
+    interface_enumerator_ = std::move(worker);
+  }
+  enumeration_in_flight_ = true;
+  Thread* const owner = thread_;
+  auto safety = task_safety_flag_;
+  interface_enumerator_->PostTask([this, owner, safety] {
+    // getifaddrs() allocates a linked list owned by the caller.
+    // Do not read any BasicNetworkManager state on this worker.
+    struct ifaddrs* raw = nullptr;
+    const int error = getifaddrs(&raw);
+    std::unique_ptr<struct ifaddrs, decltype(&freeifaddrs)> interfaces(
+        raw, &freeifaddrs);
+
+    owner->PostTask(SafeTask(
+        safety, [this, safety, error, interfaces = std::move(interfaces)] {
+          RTC_DCHECK_RUN_ON(thread_);
+          enumeration_in_flight_ = false;
+          const bool again = std::exchange(enumeration_pending_, false);
+          if (error != 0) {
+            RTC_LOG(LS_ERROR) << "Async interface enumeration failed: "
+                              << error;
+            NotifyError();
+          } else {
+            // Network monitor metadata and ICE state are thread-affine.
+            // Only the blocking system call was moved off the network thread.
+            std::vector<std::unique_ptr<Network>> list;
+            std::unique_ptr<IfAddrsConverter> converter(
+                CreateIfAddrsConverter());
+            ConvertIfAddrs(interfaces.get(), converter.get(), false, &list);
+            ApplyNetworkList(std::move(list));
+          }
+          if (again && safety->alive()) {
+            RequestNetworkEnumeration();
+          }
+        }));
+  });
+}
+#endif  // WEBRTC_ANDROID
 
 void BasicNetworkManager::UpdateNetworksContinually() {
   UpdateNetworksOnce();
