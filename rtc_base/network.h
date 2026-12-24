@@ -641,6 +641,16 @@ class RTC_EXPORT BasicNetworkManager : public NetworkManagerBase,
   void UpdateNetworksContinually() RTC_RUN_ON(thread_);
   // Only updates the networks; does not reschedule the next update.
   void UpdateNetworksOnce() RTC_RUN_ON(thread_);
+  void ApplyNetworkList(std::vector<std::unique_ptr<Network>> list)
+      RTC_RUN_ON(thread_);
+#if defined(WEBRTC_ANDROID)
+  // Android netlink enumeration may block in the vendor kernel. Fetch the
+  // raw snapshot on a separate thread; convert and merge on the network thread.
+  void RequestNetworkEnumeration() RTC_RUN_ON(thread_);
+  std::unique_ptr<Thread> interface_enumerator_;
+  bool enumeration_in_flight_ RTC_GUARDED_BY(thread_) = false;
+  bool enumeration_pending_ RTC_GUARDED_BY(thread_) = false;
+#endif
 
   const Environment env_;
   Thread* thread_ = nullptr;
