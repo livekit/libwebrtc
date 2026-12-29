@@ -6,6 +6,7 @@
  *  tree.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -204,6 +205,24 @@ TEST_F(H264PpsIdTransformTest, KeepsVideoToolboxPpsIdReadable) {
     EXPECT_EQ(ReceiverPpsId(encrypted), 0u);
     EXPECT_EQ(Decrypt(encrypted), plain);
   }
+}
+
+// x264 puts an SEI of about 600 bytes in front of the first IDR slice.
+TEST_F(H264PpsIdTransformTest, RoundTripsKeyframeWithSliceAfterByte255) {
+  std::vector<uint8_t> sei = {0x06, 0x05};
+  sei.resize(600, 0x55);
+  const std::vector<uint8_t> plain =
+      Concat({kStartCode4, kSps, kStartCode4, kPps, kStartCode4, sei,
+              kStartCode4, kQsvIdr});
+  const size_t slice_start = plain.size() - kQsvIdr.size();
+
+  std::vector<uint8_t> encrypted = Encrypt(plain);
+  ASSERT_GT(encrypted.size(), plain.size());
+  // Everything up to the second byte of the slice stays readable.
+  EXPECT_TRUE(std::equal(plain.begin(), plain.begin() + slice_start + 2,
+                         encrypted.begin()));
+  EXPECT_EQ(ReceiverPpsId(encrypted), 0u);
+  EXPECT_EQ(Decrypt(encrypted), plain);
 }
 
 TEST_F(H264PpsIdTransformTest, RoundTripsDeltaFrame) {

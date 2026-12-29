@@ -155,9 +155,9 @@ inline bool NeedsRbspUnescaping(std::span<const uint8_t> frame) {
   return false;
 }
 
-uint8_t get_unencrypted_bytes(webrtc::TransformableFrameInterface* frame,
-                              webrtc::FrameCryptorTransformer::MediaType type) {
-  uint8_t unencrypted_bytes = 0;
+size_t get_unencrypted_bytes(webrtc::TransformableFrameInterface* frame,
+                             webrtc::FrameCryptorTransformer::MediaType type) {
+  size_t unencrypted_bytes = 0;
   switch (type) {
     case webrtc::FrameCryptorTransformer::MediaType::kAudioFrame:
       unencrypted_bytes = 1;
@@ -562,7 +562,7 @@ void FrameCryptorTransformer::encryptFrame(
   }
 
   auto key_set = key_handler->GetKeySet(key_index_);
-  uint8_t unencrypted_bytes = get_unencrypted_bytes(frame.get(), type_);
+  size_t unencrypted_bytes = get_unencrypted_bytes(frame.get(), type_);
 
   webrtc::Buffer frame_header =
       webrtc::Buffer::CreateUninitializedWithSize(unencrypted_bytes);
@@ -730,7 +730,7 @@ void FrameCryptorTransformer::decryptFrame(
     }
   }
 
-  uint8_t unencrypted_bytes = get_unencrypted_bytes(frame.get(), type_);
+  size_t unencrypted_bytes = get_unencrypted_bytes(frame.get(), type_);
 
   // The frame comes from the network: make sure that it can hold the header,
   // the IV, the trailer and the AES-GCM tag before any offset is computed.
