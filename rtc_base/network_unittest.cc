@@ -518,6 +518,57 @@ TEST_F(AndroidNetworkTest, CoalescesChangesAndDiscardsStaleSnapshot) {
   EXPECT_FALSE(query_);
 }
 
+TEST_F(AndroidNetworkTest, ContinuousChangesCannotStarveDiscovery) {
+  auto* monitor = GetNetworkMonitor(*manager_);
+  for (int i = 0; i < 8; ++i) {
+    monitor->InovkeNetworksChangedCallbackForTesting();
+    monitor->InovkeNetworksChangedCallbackForTesting();
+    Poll(*manager_);
+    CompleteQuery();
+    // Discard the first snapshot, but publish the refresh even if another
+    // change arrived. Each burst should leave just one follow-up outstanding.
+    if (i == 1) {
+      EXPECT_EQ(updates_, 1);
+    }
+    ASSERT_TRUE(query_);
+  }
+  CompleteQuery();
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, RestartRetiresRefreshEvenDuringContinuousChanges) {
+  auto* monitor = GetNetworkMonitor(*manager_);
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  manager_->StopUpdating();
+  manager_->StartUpdating();
+  main_thread_.Flush();
+  CompleteQuery();
+  EXPECT_EQ(updates_, 0);
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  EXPECT_EQ(updates_, 0);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, StopFromRefreshCallbackRetiresTrailingQuery) {
+  manager_->SubscribeNetworksChanged(manager_.get(),
+                                     [this] { manager_->StopUpdating(); });
+  auto* monitor = GetNetworkMonitor(*manager_);
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  ASSERT_FALSE(manager_->started());
+  ASSERT_EQ(updates_, 1);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  EXPECT_FALSE(query_);
+}
+
 TEST_F(AndroidNetworkTest, RestartWaitsForFreshSnapshot) {
   for (int i = 0; i < 3; ++i) {
     manager_->StopUpdating();

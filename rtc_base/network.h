@@ -643,6 +643,8 @@ class RTC_EXPORT BasicNetworkManager : public NetworkManagerBase,
   // Only updates the networks; does not reschedule the next update.
   void UpdateNetworksOnce() RTC_RUN_ON(thread_);
 #if defined(WEBRTC_ANDROID)
+  enum class QueryState { kIdle, kRunning, kRefreshing, kRetired };
+  void StartInterfaceQuery(QueryState state) RTC_RUN_ON(thread_);
   void OnInterfacesEnumerated(bool success, ifaddrs* interfaces)
       RTC_RUN_ON(thread_);
 #endif
@@ -667,7 +669,7 @@ class RTC_EXPORT BasicNetworkManager : public NetworkManagerBase,
 #if defined(WEBRTC_ANDROID)
   // At most one RTM_GETADDR request may be outstanding, even across a
   // StopUpdating/StartUpdating pair. Only the network thread owns this state.
-  bool query_running_ RTC_GUARDED_BY(thread_) = false;
+  QueryState query_state_ RTC_GUARDED_BY(thread_) = QueryState::kIdle;
   bool refresh_needed_ RTC_GUARDED_BY(thread_) = false;
   ScopedTaskSafetyDetached query_safety_;
   // Destroy first so the worker finishes posting before the owner can go away.

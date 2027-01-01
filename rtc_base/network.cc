@@ -631,7 +631,7 @@ void BasicNetworkManager::OnNetworksChanged() {
   RTC_DCHECK_RUN_ON(thread_);
   RTC_LOG(LS_INFO) << "Network change was observed";
 #if defined(WEBRTC_ANDROID)
-  if (query_running_) {
+  if (query_state_ != QueryState::kIdle) {
     refresh_needed_ = true;
     return;
   }
@@ -1054,7 +1054,9 @@ void BasicNetworkManager::StopUpdating() {
     task_safety_flag_ = nullptr;
 #if defined(WEBRTC_ANDROID)
     // Retire the old snapshot on completion, even if monitoring restarts.
-    refresh_needed_ = query_running_;
+    if (query_state_ != QueryState::kIdle) {
+      query_state_ = QueryState::kRetired;
+    }
 #endif
     sent_first_update_ = false;
     StopNetworkMonitor();
@@ -1131,13 +1133,28 @@ void BasicNetworkManager::UpdateNetworksOnce() {
 #if defined(WEBRTC_ANDROID)
   // Android's RTM_GETADDR can wait on RTNL for seconds. Keep ICE and RTP
   // running while it blocks and skip periodic polls during an active query.
-  if (query_running_)
+  if (query_state_ == QueryState::kIdle) {
+    StartInterfaceQuery(QueryState::kRunning);
+  }
+#else
+  std::vector<std::unique_ptr<Network>> list;
+  if (!CreateNetworks(false, &list)) {
+    NotifyError();
     return;
+  }
+  ApplyNetworks(std::move(list));
+#endif
+}
+
+#if defined(WEBRTC_ANDROID)
+void BasicNetworkManager::StartInterfaceQuery(QueryState state) {
+  RTC_DCHECK(query_state_ == QueryState::kIdle);
+  RTC_DCHECK(state == QueryState::kRunning || state == QueryState::kRefreshing);
   if (!query_queue_) {
     query_queue_ = env_.task_queue_factory().CreateTaskQueue(
         "NetIfQuery", TaskQueueFactory::Priority::NORMAL);
   }
-  query_running_ = true;
+  query_state_ = state;
   query_queue_->PostTask(
       [this, owner = thread_, safety = query_safety_.flag()] {
         ifaddrs* raw = nullptr;
@@ -1155,24 +1172,25 @@ void BasicNetworkManager::UpdateNetworksOnce() {
               OnInterfacesEnumerated(result == 0, snapshot.get());
             }));
       });
-#else
-  std::vector<std::unique_ptr<Network>> list;
-  if (!CreateNetworks(false, &list)) {
-    NotifyError();
-    return;
-  }
-  ApplyNetworks(std::move(list));
-#endif
 }
 
-#if defined(WEBRTC_ANDROID)
 void BasicNetworkManager::OnInterfacesEnumerated(bool success,
                                                  ifaddrs* interfaces) {
-  query_running_ = false;
-  if (std::exchange(refresh_needed_, false)) {
-    // Coalesce changes into one fresh query if still running.
+  const QueryState completed = std::exchange(query_state_, QueryState::kIdle);
+  const bool refresh = std::exchange(refresh_needed_, false);
+  if (completed == QueryState::kRetired) {
+    // Never use a result from a previous monitoring session.
     UpdateNetworksOnce();
     return;
+  }
+  if (refresh) {
+    // Skip at most one snapshot per burst. Publish subsequent refreshes
+    // even under continuous changes, keeping one trailing query for the
+    // final state. Schedule it before callbacks that may stop monitoring.
+    StartInterfaceQuery(QueryState::kRefreshing);
+    if (completed == QueryState::kRunning) {
+      return;
+    }
   }
   if (!success) {
     NotifyError();
