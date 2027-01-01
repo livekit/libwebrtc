@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/functional/any_invocable.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -43,6 +44,10 @@
 #include "test/gtest.h"
 #include "test/run_loop.h"
 #include "test/wait_until.h"
+
+#if defined(WEBRTC_ANDROID)
+#include "api/task_queue/test/mock_task_queue_base.h"
+#endif
 
 // IWYU pragma: begin_keep
 #if defined(WEBRTC_POSIX)
@@ -330,6 +335,18 @@ class NetworkTest : public ::testing::Test {
 #endif  // defined(WEBRTC_POSIX)
 
  protected:
+#if defined(WEBRTC_ANDROID)
+  void SetQueryQueue(BasicNetworkManager& manager, MockTaskQueueBase& queue) {
+    // MockTaskQueueBase::Delete() is a no-op. The fixture owns the queue.
+    manager.query_queue_.reset(&queue);
+  }
+
+  void Poll(BasicNetworkManager& manager) {
+    RTC_DCHECK_RUN_ON(manager.thread_);
+    manager.UpdateNetworksOnce();
+  }
+#endif
+
   const FieldTrials field_trials_ = CreateTestFieldTrials();
   const Environment env_ = CreateEnvironment(&field_trials_);
   test::RunLoop main_thread_;
@@ -431,8 +448,7 @@ TEST_F(NetworkTest, TestUpdateNetworks) {
   EXPECT_EQ(NetworkManager::ENUMERATION_ALLOWED,
             manager.enumeration_permission());
   manager.StartUpdating();
-  main_thread_.Flush();
-  EXPECT_TRUE(callback_called_);
+  ASSERT_THAT(WaitUntil([&] { return callback_called_; }, IsTrue()), IsRtcOk());
   callback_called_ = false;
   // Callback should be triggered immediately when StartUpdating
   // is called, after network update signal is already sent.
@@ -449,12 +465,154 @@ TEST_F(NetworkTest, TestUpdateNetworks) {
   manager.StopUpdating();
   EXPECT_FALSE(manager.started());
   callback_called_ = false;
-  // Callback should be triggered immediately after StartUpdating is called
-  // when start_count_ is reset to 0.
+  // Restarting requests a fresh snapshot.
   manager.StartUpdating();
-  main_thread_.Flush();
-  EXPECT_TRUE(callback_called_);
+  EXPECT_THAT(WaitUntil([&] { return callback_called_; }, IsTrue()), IsRtcOk());
 }
+
+#if defined(WEBRTC_ANDROID)
+// Control when the worker runs without relying on the timing of netlink.
+class AndroidNetworkTest : public NetworkTest {
+ protected:
+  void SetUp() override {
+    manager_ = std::make_unique<BasicNetworkManager>(
+        env_, &sockets_,
+        NetworkManager::NetworksChangedCallback{this, [this] { ++updates_; }},
+        &factory_);
+    SetQueryQueue(*manager_, worker_);
+    EXPECT_CALL(worker_, PostTaskImpl)
+        .WillRepeatedly([this](absl::AnyInvocable<void() &&> task, const auto&,
+                               const auto&) {
+          EXPECT_FALSE(query_);
+          query_ = std::move(task);
+        });
+    manager_->StartUpdating();
+    main_thread_.Flush();
+    ASSERT_TRUE(query_);
+    ASSERT_EQ(updates_, 0);
+  }
+
+  void CompleteQuery() {
+    ASSERT_TRUE(query_);
+    auto task = std::exchange(query_, nullptr);
+    std::move(task)();
+    main_thread_.Flush();
+  }
+
+  absl::AnyInvocable<void() &&> query_;
+  testing::NiceMock<MockTaskQueueBase> worker_;
+  FakeNetworkMonitorFactory factory_;
+  PhysicalSocketServer sockets_;
+  int updates_ = 0;
+  std::unique_ptr<BasicNetworkManager> manager_;
+};
+
+TEST_F(AndroidNetworkTest, CoalescesChangesAndDiscardsStaleSnapshot) {
+  auto* monitor = GetNetworkMonitor(*manager_);
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  EXPECT_EQ(updates_, 0);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, ContinuousChangesCannotStarveDiscovery) {
+  auto* monitor = GetNetworkMonitor(*manager_);
+  for (int i = 0; i < 8; ++i) {
+    monitor->InovkeNetworksChangedCallbackForTesting();
+    monitor->InovkeNetworksChangedCallbackForTesting();
+    Poll(*manager_);
+    CompleteQuery();
+    // Discard the first snapshot, but publish the refresh even if another
+    // change arrived. Each burst should leave just one follow-up outstanding.
+    if (i == 1) {
+      EXPECT_EQ(updates_, 1);
+    }
+    ASSERT_TRUE(query_);
+  }
+  CompleteQuery();
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, RestartRetiresRefreshEvenDuringContinuousChanges) {
+  auto* monitor = GetNetworkMonitor(*manager_);
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  manager_->StopUpdating();
+  manager_->StartUpdating();
+  main_thread_.Flush();
+  CompleteQuery();
+  EXPECT_EQ(updates_, 0);
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  EXPECT_EQ(updates_, 0);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, StopFromRefreshCallbackRetiresTrailingQuery) {
+  manager_->SubscribeNetworksChanged(manager_.get(),
+                                     [this] { manager_->StopUpdating(); });
+  auto* monitor = GetNetworkMonitor(*manager_);
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  monitor->InovkeNetworksChangedCallbackForTesting();
+  CompleteQuery();
+  ASSERT_FALSE(manager_->started());
+  ASSERT_EQ(updates_, 1);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, RestartWaitsForFreshSnapshot) {
+  for (int i = 0; i < 3; ++i) {
+    manager_->StopUpdating();
+    manager_->StartUpdating();
+    main_thread_.Flush();
+  }
+  CompleteQuery();
+  EXPECT_EQ(updates_, 0);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, StoppedManagerIgnoresPendingResult) {
+  manager_->StopUpdating();
+  CompleteQuery();
+  EXPECT_EQ(updates_, 0);
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, SecondClientWaitsForInitialSnapshot) {
+  manager_->StartUpdating();
+  main_thread_.Flush();
+  EXPECT_EQ(updates_, 0);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  manager_->StopUpdating();
+}
+
+TEST_F(AndroidNetworkTest, SkipsOverlappingPolls) {
+  Poll(*manager_);
+  Poll(*manager_);
+  CompleteQuery();
+  EXPECT_EQ(updates_, 1);
+  EXPECT_FALSE(query_);
+}
+
+TEST_F(AndroidNetworkTest, DropsPostedResultOnDestruction) {
+  std::move(query_)();
+  manager_.reset();
+  main_thread_.Flush();
+  EXPECT_EQ(updates_, 0);
+}
+#endif  // WEBRTC_ANDROID
 
 // Verify that MergeNetworkList() merges network lists properly.
 TEST_F(NetworkTest, TestBasicMergeNetworkList) {

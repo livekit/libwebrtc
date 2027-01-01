@@ -29,6 +29,7 @@
 #include "api/scoped_refptr.h"
 #include "api/sequence_checker.h"
 #include "api/task_queue/pending_task_safety_flag.h"
+#include "api/task_queue/task_queue_base.h"
 #include "rtc_base/callback_list.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/ip_address.h"
@@ -641,6 +642,14 @@ class RTC_EXPORT BasicNetworkManager : public NetworkManagerBase,
   void UpdateNetworksContinually() RTC_RUN_ON(thread_);
   // Only updates the networks; does not reschedule the next update.
   void UpdateNetworksOnce() RTC_RUN_ON(thread_);
+#if defined(WEBRTC_ANDROID)
+  enum class QueryState { kIdle, kRunning, kRefreshing, kRetired };
+  void StartInterfaceQuery(QueryState state) RTC_RUN_ON(thread_);
+  void OnInterfacesEnumerated(bool success, ifaddrs* interfaces)
+      RTC_RUN_ON(thread_);
+#endif
+  void ApplyNetworks(std::vector<std::unique_ptr<Network>> list)
+      RTC_RUN_ON(thread_);
 
   const Environment env_;
   Thread* thread_ = nullptr;
@@ -656,6 +665,16 @@ class RTC_EXPORT BasicNetworkManager : public NetworkManagerBase,
 
   std::vector<NetworkMask> vpn_;
   scoped_refptr<PendingTaskSafetyFlag> task_safety_flag_;
+
+#if defined(WEBRTC_ANDROID)
+  // At most one RTM_GETADDR request may be outstanding, even across a
+  // StopUpdating/StartUpdating pair. Only the network thread owns this state.
+  QueryState query_state_ RTC_GUARDED_BY(thread_) = QueryState::kIdle;
+  bool refresh_needed_ RTC_GUARDED_BY(thread_) = false;
+  ScopedTaskSafetyDetached query_safety_;
+  // Destroy first so the worker finishes posting before the owner can go away.
+  std::unique_ptr<TaskQueueBase, TaskQueueDeleter> query_queue_;
+#endif
 };
 
 }  //  namespace webrtc
