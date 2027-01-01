@@ -31,6 +31,7 @@
 #include "api/field_trials_view.h"
 #include "api/sequence_checker.h"
 #include "api/task_queue/pending_task_safety_flag.h"
+#include "api/task_queue/task_queue_factory.h"
 #include "api/units/time_delta.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/ip_address.h"
@@ -629,6 +630,12 @@ BasicNetworkManager::~BasicNetworkManager() {
 void BasicNetworkManager::OnNetworksChanged() {
   RTC_DCHECK_RUN_ON(thread_);
   RTC_LOG(LS_INFO) << "Network change was observed";
+#if defined(WEBRTC_ANDROID)
+  if (query_running_) {
+    refresh_needed_ = true;
+    return;
+  }
+#endif
   UpdateNetworksOnce();
 }
 
@@ -1023,6 +1030,10 @@ void BasicNetworkManager::StartUpdating() {
   } else {
     RTC_DCHECK(task_safety_flag_ == nullptr);
     task_safety_flag_ = PendingTaskSafetyFlag::Create();
+#if defined(WEBRTC_ANDROID)
+    // A second client can start while the initial snapshot is still pending.
+    sent_first_update_ = false;
+#endif
     thread_->PostTask(SafeTask(task_safety_flag_, [this] {
       RTC_DCHECK_RUN_ON(thread_);
       UpdateNetworksContinually();
@@ -1041,6 +1052,10 @@ void BasicNetworkManager::StopUpdating() {
   if (!start_count_) {
     task_safety_flag_->SetNotAlive();
     task_safety_flag_ = nullptr;
+#if defined(WEBRTC_ANDROID)
+    // Retire the old snapshot on completion, even if monitoring restarts.
+    refresh_needed_ = query_running_;
+#endif
     sent_first_update_ = false;
     StopNetworkMonitor();
   }
@@ -1113,19 +1128,74 @@ void BasicNetworkManager::UpdateNetworksOnce() {
   if (!start_count_)
     return;
 
+#if defined(WEBRTC_ANDROID)
+  // Android's RTM_GETADDR can wait on RTNL for seconds. Keep ICE and RTP
+  // running while it blocks and skip periodic polls during an active query.
+  if (query_running_)
+    return;
+  if (!query_queue_) {
+    query_queue_ = env_.task_queue_factory().CreateTaskQueue(
+        "NetIfQuery", TaskQueueFactory::Priority::NORMAL);
+  }
+  query_running_ = true;
+  query_queue_->PostTask(
+      [this, owner = thread_, safety = query_safety_.flag()] {
+        ifaddrs* raw = nullptr;
+        const int result = getifaddrs(&raw);
+        if (result != 0) {
+          RTC_LOG_ERR(LS_ERROR) << "getifaddrs failed";
+        }
+        std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(raw,
+                                                                  &freeifaddrs);
+        // Conversion consults the thread-affine network monitor. Only the
+        // owning thread may touch manager state, including the safety flag.
+        owner->PostTask(
+            SafeTask(safety, [this, result, snapshot = std::move(snapshot)] {
+              RTC_DCHECK_RUN_ON(thread_);
+              OnInterfacesEnumerated(result == 0, snapshot.get());
+            }));
+      });
+#else
   std::vector<std::unique_ptr<Network>> list;
   if (!CreateNetworks(false, &list)) {
     NotifyError();
-  } else {
-    bool changed;
-    NetworkManager::Stats stats;
-    MergeNetworkList(std::move(list), &changed, &stats);
-    set_default_local_addresses(QueryDefaultLocalAddress(AF_INET),
-                                QueryDefaultLocalAddress(AF_INET6));
-    if (changed || !sent_first_update_) {
-      NotifyNetworksChanged();
-      sent_first_update_ = true;
-    }
+    return;
+  }
+  ApplyNetworks(std::move(list));
+#endif
+}
+
+#if defined(WEBRTC_ANDROID)
+void BasicNetworkManager::OnInterfacesEnumerated(bool success,
+                                                 ifaddrs* interfaces) {
+  query_running_ = false;
+  if (std::exchange(refresh_needed_, false)) {
+    // Coalesce changes into one fresh query if still running.
+    UpdateNetworksOnce();
+    return;
+  }
+  if (!success) {
+    NotifyError();
+    return;
+  }
+  std::unique_ptr<IfAddrsConverter> converter(CreateIfAddrsConverter());
+  std::vector<std::unique_ptr<Network>> list;
+  ConvertIfAddrs(interfaces, converter.get(), false, &list);
+  ApplyNetworks(std::move(list));
+}
+#endif  // WEBRTC_ANDROID
+
+void BasicNetworkManager::ApplyNetworks(
+    std::vector<std::unique_ptr<Network>> list) {
+  RTC_DCHECK_RUN_ON(thread_);
+  bool changed;
+  NetworkManager::Stats stats;
+  MergeNetworkList(std::move(list), &changed, &stats);
+  set_default_local_addresses(QueryDefaultLocalAddress(AF_INET),
+                              QueryDefaultLocalAddress(AF_INET6));
+  if (changed || !sent_first_update_) {
+    sent_first_update_ = true;
+    NotifyNetworksChanged();
   }
 }
 
